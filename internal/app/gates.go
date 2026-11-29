@@ -323,7 +323,21 @@ func (a App) gateNOP(ctx context.Context, in gateInput) (contract.Gate, []contra
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		r, err := a.run(withLabel(ctx, "candidate"), in, in.cfg.Command, in.tree, in.overlay, nil, env)
+		var r run
+		var err error
+		// Unoverlaid candidate runs share the suite cache with Tier 0 (changed_tests) and repeat checks (publisher),
+		// preserving exit status, JUnit XML, and coverage when tree content, image digest, command, and referenced
+		// selection env vars match; overlaid runs (--tests-overlay) and digest-less images always execute (AGENTS.md C3).
+		if len(in.overlay) == 0 {
+			if digest, derr := a.imageDigest(ctx, in.cfg.Image); derr == nil && digest != "" {
+				candIn := in
+				candIn.tests = tests
+				r, _, err = a.suite(withLabel(ctx, "candidate"), candIn, in.cfg.Command, in.tree, digest, env)
+				candCh <- ran{r, err}
+				return
+			}
+		}
+		r, err = a.run(withLabel(ctx, "candidate"), in, in.cfg.Command, in.tree, in.overlay, nil, env)
 		if err == nil {
 			err = r.readable()
 		}
@@ -751,16 +765,19 @@ func keys(m map[string]junit.Case) []string {
 	return out
 }
 
-// suiteKey identifies a run of the baseline command by the content of the tree it ran on (suiteTree), not by the commit that
+// suiteKey identifies a run of a test command by the content of the tree it ran on (suiteTree), not by the commit that
 // holds it: the tree the previous step's candidate left is the base of the next step whatever commits carry it. The image digest is
 // part of it: a tag that moved to another image is another environment, and a cached result from the old one must not stand
-// for the new one. The selection ($A2DLC_TESTS, $A2DLC_CHANGED) is part of it only when the command names one of them: a
-// baseline that runs the whole suite gives the same answer whichever files changed.
+// for the new one. The selection env vars ($A2DLC_TESTS, $A2DLC_CHANGED) are hashed independently and only when named by cmd,
+// so a command reading only $A2DLC_TESTS shares cache across callers with different $A2DLC_CHANGED values (AGENTS.md C3).
 func suiteKey(tree string, in gateInput, cmd, digest string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s", tree, in.cfg.Image, digest, cmd)
-	if strings.Contains(cmd, "A2DLC_TESTS") || strings.Contains(cmd, "A2DLC_CHANGED") {
-		fmt.Fprintf(h, "\x00%s\x00%s", strings.Join(in.tests, " "), strings.Join(in.sources, " "))
+	if strings.Contains(cmd, "A2DLC_TESTS") {
+		fmt.Fprintf(h, "\x00tests:%s", strings.Join(in.tests, " "))
+	}
+	if strings.Contains(cmd, "A2DLC_CHANGED") {
+		fmt.Fprintf(h, "\x00changed:%s", strings.Join(in.sources, " "))
 	}
 	h.Write([]byte(stageKey(in, cmd)))
 	return hex.EncodeToString(h.Sum(nil))[:24]
@@ -769,17 +786,21 @@ func suiteKey(tree string, in gateInput, cmd, digest string) string {
 // rolesPath is the roles file that internal/run reads from the working directory.
 const rolesPath = ".a2dlc/roles.json"
 
-// suiteIgnoredPaths are orchestrator setup files (roles, test guards, project map) that do not alter test execution.
-// Stripping all of them in suiteTree lets commits with or without factory setup files share the same suite cache entry.
+// suiteIgnoredPaths are orchestrator setup files (roles, test guards, project map, and replay builder/data) that do not alter
+// test execution. Stripping all of them in suiteTree lets commits with or without factory setup files share the same suite
+// cache entry, because publishers strip these files before opening a PR and no test reads them (AGENTS.md C3).
 var suiteIgnoredPaths = []string{
 	rolesPath,
 	".a2dlc/factory-guard.py",
 	".a2dlc/factory-guard-files.json",
 	".a2dlc/project-map.md",
+	".a2dlc/factory-replay.py",
+	".a2dlc/factory-replay.json",
 }
 
 // suiteTree is the tree suiteKey takes: the tree of treeish without orchestrator setup files. The roles file configures
-// who builds and who writes tests, and guard/map files are setup artifacts; none are read by the test suite, and a
+// who builds and who writes tests, and guard, map, and replay files (factory-guard.py, factory-guard-files.json,
+// project-map.md, factory-replay.py, factory-replay.json) are setup artifacts; none are read by the test suite, and a
 // consumer commits them before running a lane while publishers strip them before opening a PR. Removing all of them keeps
 // base and candidate cache keys identical with or without setup files.
 func (a App) suiteTree(treeish string) (string, error) {

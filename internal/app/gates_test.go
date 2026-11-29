@@ -1213,8 +1213,8 @@ func TestGateBaselineOverlapsBaseAndCandidateAfterNOP(t *testing.T) {
 }
 
 // TestSuiteTreeIgnoresOrchestratorSetupFiles verifies that suiteTree strips all orchestrator setup files
-// (roles.json, factory-guard.py, factory-guard-files.json, project-map.md) so a commit with or without setup files
-// shares the same suite() cache entry.
+// (roles.json, factory-guard.py, factory-guard-files.json, project-map.md, factory-replay.py, factory-replay.json) so a
+// commit with or without setup files shares the same suite() cache entry.
 func TestSuiteTreeIgnoresOrchestratorSetupFiles(t *testing.T) {
 	t.Setenv("A2DLC_CACHE_DIR", t.TempDir())
 	a, _, tf, dir := gatesRepo(t)
@@ -1224,7 +1224,9 @@ func TestSuiteTreeIgnoresOrchestratorSetupFiles(t *testing.T) {
 	git(t, dir, "commit", "-qm", "plain")
 	plainSHA := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
 
-	for _, f := range suiteIgnoredPaths {
+	// named here, not read from suiteIgnoredPaths: a file that drops out of that list has to turn this test red
+	for _, f := range []string{".a2dlc/roles.json", ".a2dlc/factory-guard.py", ".a2dlc/factory-guard-files.json",
+		".a2dlc/project-map.md", ".a2dlc/factory-replay.py", ".a2dlc/factory-replay.json"} {
 		write(t, dir, f, "setup\n")
 	}
 	git(t, dir, "add", "-A")
