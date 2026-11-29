@@ -316,14 +316,16 @@ func (a App) gateNOP(ctx context.Context, in gateInput) (contract.Gate, []contra
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
 	type ran struct {
-		r   run
-		err error
+		r      run
+		cached bool
+		err    error
 	}
 	candCh, nopCh, listCh := make(chan ran, 1), make(chan ran, 1), make(chan listings, 1)
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		var r run
+		var cached bool
 		var err error
 		// Unoverlaid candidate runs share the suite cache with Tier 0 (changed_tests) and repeat checks (publisher),
 		// preserving exit status, JUnit XML, and coverage when tree content, image digest, command, and referenced
@@ -332,8 +334,8 @@ func (a App) gateNOP(ctx context.Context, in gateInput) (contract.Gate, []contra
 			if digest, derr := a.imageDigest(ctx, in.cfg.Image); derr == nil && digest != "" {
 				candIn := in
 				candIn.tests = tests
-				r, _, err = a.suite(withLabel(ctx, "candidate"), candIn, in.cfg.Command, in.tree, digest, env)
-				candCh <- ran{r, err}
+				r, cached, err = a.suite(withLabel(ctx, "candidate"), candIn, in.cfg.Command, in.tree, digest, env)
+				candCh <- ran{r: r, cached: cached, err: err}
 				return
 			}
 		}
@@ -341,7 +343,7 @@ func (a App) gateNOP(ctx context.Context, in gateInput) (contract.Gate, []contra
 		if err == nil {
 			err = r.readable()
 		}
-		candCh <- ran{r, err}
+		candCh <- ran{r: r, err: err}
 	}()
 	go func() {
 		defer wg.Done()
@@ -349,7 +351,7 @@ func (a App) gateNOP(ctx context.Context, in gateInput) (contract.Gate, []contra
 		if err == nil && !r.junit {
 			err = fmt.Errorf("did not leave JUnit (exit %d): %s", r.exit, r.log)
 		}
-		nopCh <- ran{r, err}
+		nopCh <- ran{r: r, err: err}
 	}()
 	go func() {
 		defer wg.Done()
@@ -401,7 +403,7 @@ func (a App) gateNOP(ctx context.Context, in gateInput) (contract.Gate, []contra
 	if err != nil {
 		return gateError("invalid_base_failures", err), nil
 	}
-	g := contract.Gate{Status: contract.GateRan, Stubs: in.symbols}
+	g := contract.Gate{Status: contract.GateRan, Stubs: in.symbols, CandidateCached: cand.cached}
 	if in.stubNote != "" {
 		g.Reason = in.stubNote
 	}
