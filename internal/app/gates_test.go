@@ -1224,7 +1224,9 @@ func TestSuiteTreeIgnoresOrchestratorSetupFiles(t *testing.T) {
 	git(t, dir, "commit", "-qm", "plain")
 	plainSHA := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
 
-	for _, f := range suiteIgnoredPaths {
+	// named here, not read from suiteIgnoredPaths: a file that drops out of that list has to turn this test red
+	for _, f := range []string{".a2dlc/roles.json", ".a2dlc/factory-guard.py", ".a2dlc/factory-guard-files.json",
+		".a2dlc/project-map.md", ".a2dlc/factory-replay.py", ".a2dlc/factory-replay.json"} {
 		write(t, dir, f, "setup\n")
 	}
 	git(t, dir, "add", "-A")
