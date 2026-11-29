@@ -141,6 +141,8 @@ func TestStaticListingSkipsTheBaseRunAndKeepsTheVerdict(t *testing.T) {
 		t.Fatalf("without a lister the base is run: runs %v", ft.runs)
 	}
 	ft.runs, ft.selected = nil, nil
+	// Reset the suite cache so the listed check executes both candidate and base_with_stubs uncached.
+	t.Setenv("A2DLC_CACHE_DIR", t.TempDir())
 	l := &lister{fakeEngine: fe, listed: map[string][]contract.ListedTest{
 		"tests/a.t": {{Name: "old"}, {Name: "previous"}}, "tests/b.t": {{Name: "oldb"}}}}
 	a.Runner = l
@@ -201,6 +203,7 @@ func TestCandidateAndNOPRunConcurrentlyWithTheSameResult(t *testing.T) {
 	ft.delay = 300 * time.Millisecond // longer than the export of either tree, so the overlap does not depend on scheduling
 	for i := 0; i < 3; i++ {
 		ft.runs, ft.selected, ft.peak = nil, nil, 0
+		t.Setenv("A2DLC_CACHE_DIR", t.TempDir()) // run candidate and NOP uncached every round to measure overlap
 		if got := judged(t, a); !reflect.DeepEqual(got, sequential) {
 			t.Fatalf("round %d: concurrent runs changed the result:\n%+v\n%+v", i, got, sequential)
 		}
@@ -269,6 +272,7 @@ func TestEnginesAndTestGatesOverlapWithTheSameVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 	ft.delay, ft.peak = 300*time.Millisecond, 0
+	t.Setenv("A2DLC_CACHE_DIR", t.TempDir()) // run the test gates uncached so both test runs overlap slowEngine
 	a.Runner = &slowEngine{lister: l, ft: ft, d: 300 * time.Millisecond}
 	slow, err := a.Check(context.Background(), "")
 	if err != nil {
@@ -278,7 +282,7 @@ func TestEnginesAndTestGatesOverlapWithTheSameVerdict(t *testing.T) {
 		t.Fatalf("the engine differential and the two test runs did not overlap, peak %d", ft.peak)
 	}
 	if slow.Verdict != quick.Verdict || !reflect.DeepEqual(slow.Targets, quick.Targets) || !reflect.DeepEqual(testsOf(slow), testsOf(quick)) ||
-		!reflect.DeepEqual(slow.Coverage, quick.Coverage) || !reflect.DeepEqual(slow.TestGates.NOPOracle, quick.TestGates.NOPOracle) { // not Baseline: the second check reads its cache
+		!reflect.DeepEqual(slow.Coverage, quick.Coverage) || !reflect.DeepEqual(slow.TestGates, quick.TestGates) {
 		t.Fatalf("overlap changed the verdict:\nquick %s %+v\nslow  %s %+v", quick.Verdict, quick.Coverage, slow.Verdict, slow.Coverage)
 	}
 }

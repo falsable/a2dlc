@@ -1213,8 +1213,8 @@ func TestGateBaselineOverlapsBaseAndCandidateAfterNOP(t *testing.T) {
 }
 
 // TestSuiteTreeIgnoresOrchestratorSetupFiles verifies that suiteTree strips all orchestrator setup files
-// (roles.json, factory-guard.py, factory-guard-files.json, project-map.md) so a commit with or without setup files
-// shares the same suite() cache entry.
+// (roles.json, factory-guard.py, factory-guard-files.json, project-map.md, factory-replay.py, factory-replay.json) so a
+// commit with or without setup files shares the same suite() cache entry.
 func TestSuiteTreeIgnoresOrchestratorSetupFiles(t *testing.T) {
 	t.Setenv("A2DLC_CACHE_DIR", t.TempDir())
 	a, _, tf, dir := gatesRepo(t)

@@ -352,7 +352,16 @@ func (a App) tier0Run(ctx context.Context, cfg contract.Config, baseSha, tree st
 	export func() error, baseDir, candDir *string) (run, error) {
 	t := *cfg.Tests
 	runCommandWith := func(selected []string) (run, error) {
-		c, err := a.run(ctx, gateInput{cfg: t, tree: tree, cov: cov}, t.Command, tree, nil, nil, envTests(selected, unique(files)))
+		changed := unique(files)
+		in := gateInput{cfg: t, baseSha: baseSha, tree: tree, tests: selected, sources: changed, cov: cov}
+		env := envTests(selected, changed)
+		// Cache tests.command runs when the test image has a digest so Stage 4 gateNOP can reuse Tier 0's result on
+		// the same candidate tree, command, image digest, and referenced selection env vars (AGENTS.md C3).
+		if digest, err := a.imageDigest(ctx, t.Image); err == nil && digest != "" {
+			c, _, err := a.suite(ctx, in, t.Command, tree, digest, env)
+			return c, err
+		}
+		c, err := a.run(ctx, in, t.Command, tree, nil, nil, env)
 		if err == nil {
 			err = c.readable()
 		}

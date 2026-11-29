@@ -2,11 +2,15 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/falsable/a2dlc/internal/contract"
+	"github.com/falsable/a2dlc/internal/engine"
 )
 
 // suiteRepo is gatesRepo with a covering test, committed, and a change of the source that keeps every test green.
@@ -246,5 +250,236 @@ func TestStageMinusOneRunsAreNamedAndKeyedApart(t *testing.T) {
 	}
 	if got := tf.stages[n:]; len(got) != 2 || got[0] != "-1" || got[1] != "-1" {
 		t.Fatalf("Stage -1's runs got %s %v", EnvStage, got)
+	}
+}
+
+type recordedTestCall struct {
+	command   string
+	tests     string
+	changed   string
+	stage     string
+	candidate bool
+}
+
+// selectionAwareTests wraps fakeTests so real shell commands reading $A2DLC_TESTS/$A2DLC_CHANGED/$A2DLC_STAGE
+// route to fakeTests ("nop" for targeted test commands, "baseline" for suite selection commands) while recording
+// every uncached container invocation.
+type selectionAwareTests struct {
+	*fakeTests
+	testCmd     string
+	baselineCmd string
+	mu          sync.Mutex
+	calls       []recordedTestCall
+}
+
+func (s *selectionAwareTests) RunTests(ctx context.Context, cfg contract.TestsConfig, command string, env map[string]string, tree string) (engine.TestRun, error) {
+	isCandidate := false
+	if b, err := os.ReadFile(filepath.Join(tree, "tests/n.t")); err == nil && len(b) > 0 {
+		if sb, err := os.ReadFile(filepath.Join(tree, "src/lib/f.ts")); err == nil && strings.Contains(string(sb), "IMPL added") {
+			isCandidate = true
+		}
+	}
+	s.mu.Lock()
+	s.calls = append(s.calls, recordedTestCall{
+		command:   command,
+		tests:     env["A2DLC_TESTS"],
+		changed:   env["A2DLC_CHANGED"],
+		stage:     env[EnvStage],
+		candidate: isCandidate,
+	})
+	s.mu.Unlock()
+	routed := command
+	switch command {
+	case s.testCmd:
+		routed = "nop"
+	case s.baselineCmd:
+		routed = "baseline"
+	}
+	return s.fakeTests.RunTests(ctx, cfg, routed, env, tree)
+}
+
+func (s *selectionAwareTests) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = nil
+}
+
+// TestTier0ChangedTestsAndStage4GateNOPShareCandidateCache reproduces a lane with tests.tier0_command "changed_tests"
+// plus a publisher check on a stripped second worktree:
+//   - Stage 4 gateNOP candidate (tests.command) reuses Tier 0's cached candidate run;
+//   - Stage 4 gateBaseline candidate misses Tier 0's cache by design (baseline_command vs tests.command);
+//   - Stage 4 gateBaseline base misses Stage -1's cache by design (A2DLC_STAGE=-1 and different $A2DLC_CHANGED/$A2DLC_TESTS);
+//   - Publisher's check in another worktree shares the same cacheDir and hits cache for both gateBaseline runs and
+//     gateNOP candidate even after stripping orchestrator setup and replay files.
+func TestTier0ChangedTestsAndStage4GateNOPShareCandidateCache(t *testing.T) {
+	t.Setenv("A2DLC_CACHE_DIR", "")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("LocalAppData", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+
+	const (
+		realTestCmd = `if [ "$A2DLC_STAGE" = 5 ]; then python -m pytest -q -x -p no:cacheprovider --junitxml="$A2DLC_JUNIT" $A2DLC_TESTS; else python -m coverage run --source=app,agora,agora_sdk,orchestrator,mcp,runner -m pytest -q -p no:cacheprovider --junitxml="$A2DLC_JUNIT" $A2DLC_TESTS; rc=$?; python -m coverage xml -q -o "$A2DLC_COVERAGE"; exit $rc; fi`
+		realBaseCmd = `[ "$A2DLC_STAGE" = -1 ] && A2DLC_TESTS=; sel=$(python scripts/select_tests.py --list --changed "$(echo $A2DLC_CHANGED | tr ' ' ',')" | awk '/^  /{print $2}'); python -m coverage run --source=app,agora,agora_sdk,orchestrator,mcp,runner -m pytest -q -p no:cacheprovider --junitxml="$A2DLC_JUNIT" $sel $A2DLC_TESTS; rc=$?; python -m coverage xml -q -o "$A2DLC_COVERAGE"; exit $rc`
+	)
+
+	a, _, dir := newRepo(t)
+	runner := &selectionAwareTests{
+		fakeTests:   &fakeTests{},
+		testCmd:     realTestCmd,
+		baselineCmd: realBaseCmd,
+	}
+	a.Tests = runner
+
+	cfg := contract.Config{
+		SchemaVersion: 1,
+		Engines:       []contract.EngineConfig{{Language: "typescript", Image: "fake", Paths: []string{"src/lib/**"}}},
+		Tests: &contract.TestsConfig{
+			Image:               "fake",
+			Paths:               []string{"tests/**"},
+			Command:             realTestCmd,
+			BaselineCommand:     realBaseCmd,
+			Tier0Command:        contract.Tier0CommandChangedTests,
+			InvalidBaseFailures: []string{"ImportError"},
+		},
+	}
+	b, err := encode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, ".a2dlc/config.json", string(b))
+	write(t, dir, "src/lib/f.ts", "export const f = 1\nIMPL old\n")
+	write(t, dir, "tests/a.t", "old uses:old\nprevious failed\n")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-qm", "plain base")
+	plainBase := git(t, dir, "rev-parse", "HEAD")
+
+	// Setup commit (factory setup + replay files) on top of plain base.
+	for _, f := range suiteIgnoredPaths {
+		write(t, dir, f, "setup\n")
+	}
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-qm", "lane setup")
+	laneBase := git(t, dir, "rev-parse", "HEAD")
+
+	// Stage -1: two runs of baseline_command with A2DLC_STAGE=-1.
+	stOut, err := a.SetBaseline(context.Background(), "HEAD")
+	if err != nil || !stOut.Stable || stOut.Reruns != 2 {
+		t.Fatalf("Stage -1: err=%v out=%+v", err, stOut)
+	}
+
+	// Builder candidate on top of laneBase: modifies src/lib/f.ts and adds tests/n.t (keeps setup/replay files).
+	cand := candidateOf(t, a, map[string]string{
+		"src/lib/f.ts": "export const f = 1\nIMPL old\nIMPL added\n",
+		"tests/n.t":    "test_added uses:added\ncovers src/lib/f.ts:1-3\n",
+	})
+
+	// Stage 3 Tier 0 with changed_tests: runs tests.command once on candidate with A2DLC_TESTS=tests/n.t.
+	runner.reset()
+	t0, _, err := a.Tier0With(context.Background(), laneBase, cand, nil, withTests)
+	if err != nil || !t0.OK || !t0.Reviewed {
+		t.Fatalf("Tier 0: err=%v r=%+v", err, t0)
+	}
+	if len(runner.calls) != 1 || runner.calls[0].command != realTestCmd || runner.calls[0].tests != "tests/n.t" {
+		t.Fatalf("Tier 0 calls=%+v, want single tests.command over tests/n.t", runner.calls)
+	}
+
+	// Stage 4: gateNOP candidate MUST hit Tier 0's cached tests.command run; gateBaseline base & candidate miss by design.
+	runner.reset()
+	v4, err := a.CheckWith(context.Background(), laneBase, CheckOptions{CandidateTree: cand})
+	if err != nil || v4.Verdict != contract.PASS {
+		t.Fatalf("Stage 4: err=%v v=%s gates=%+v cov=%+v", err, v4.Verdict, v4.TestGates, v4.Coverage)
+	}
+	if g := v4.TestGates.Baseline; g.Cached || g.CandidateCached {
+		t.Fatalf("Stage 4 baseline must miss Stage -1 (different A2DLC_STAGE/selection) and Tier 0 (different command), got %+v", g)
+	}
+	if v4.Coverage == nil || len(v4.Coverage.Files) == 0 {
+		t.Fatalf("Stage 4 lost coverage on cached gateNOP candidate: %+v", v4.Coverage)
+	}
+	for _, c := range runner.calls {
+		if c.command == realTestCmd && c.candidate {
+			t.Fatalf("Stage 4 gateNOP re-ran tests.command on candidate instead of hitting Tier 0 cache: %+v", runner.calls)
+		}
+	}
+
+	// Publisher: second worktree of the same repository checking candidate stripped of setup/replay files on plainBase.
+	wt := filepath.Join(t.TempDir(), "publish")
+	git(t, dir, "worktree", "add", "-q", "--detach", wt, plainBase)
+	pub := a
+	pub.Repo.Dir = wt
+	if a.cacheDir() == "" || a.cacheDir() != pub.cacheDir() {
+		t.Fatalf("publisher worktree uses different cacheDir: lane=%q pub=%q", a.cacheDir(), pub.cacheDir())
+	}
+	write(t, wt, "src/lib/f.ts", "export const f = 1\nIMPL old\nIMPL added\n")
+	write(t, wt, "tests/n.t", "test_added uses:added\ncovers src/lib/f.ts:1-3\n")
+	git(t, wt, "add", "src", "tests")
+	git(t, wt, "commit", "-qm", "stripped publish commit")
+
+	runner.reset()
+	vPub, err := pub.Check(context.Background(), plainBase)
+	if err != nil || vPub.Verdict != contract.PASS {
+		t.Fatalf("Publisher check: err=%v v=%s gates=%+v cov=%+v", err, vPub.Verdict, vPub.TestGates, vPub.Coverage)
+	}
+	if g := vPub.TestGates.Baseline; !g.Cached || !g.CandidateCached {
+		t.Fatalf("Publisher gateBaseline missed cache across stripped setup/replay files: %+v", g)
+	}
+	if !reflect.DeepEqual(v4.Coverage, vPub.Coverage) {
+		t.Fatalf("Publisher coverage mismatch: stage4=%+v pub=%+v", v4.Coverage, vPub.Coverage)
+	}
+	for _, c := range runner.calls {
+		if c.command == realTestCmd && c.candidate {
+			t.Fatalf("Publisher gateNOP re-ran tests.command on candidate instead of hitting cache: %+v", runner.calls)
+		}
+	}
+}
+
+// TestSuiteKeySeparatesTestsAndChangedEnvVars verifies that suiteKey hashes $A2DLC_TESTS and $A2DLC_CHANGED
+// independently: a command reading only $A2DLC_TESTS (such as tests.command) must share cache keys across callers
+// that pass different $A2DLC_CHANGED values (e.g., Tier 0 passing all changed files vs gateNOP passing sources only).
+func TestSuiteKeySeparatesTestsAndChangedEnvVars(t *testing.T) {
+	a := gateInput{cfg: contract.TestsConfig{Image: "i"}, tests: []string{"tests/a.t"}, sources: []string{"src/a.ts"}}
+	sameTestsDiffSrc := gateInput{cfg: contract.TestsConfig{Image: "i"}, tests: []string{"tests/a.t"}, sources: []string{"src/a.ts", "tests/a.t"}}
+	diffTestsSameSrc := gateInput{cfg: contract.TestsConfig{Image: "i"}, tests: []string{"tests/b.t"}, sources: []string{"src/a.ts"}}
+
+	onlyTestsCmd := "pytest $A2DLC_TESTS"
+	if suiteKey("t", a, onlyTestsCmd, "d") != suiteKey("t", sameTestsDiffSrc, onlyTestsCmd, "d") {
+		t.Fatal("command reading only A2DLC_TESTS had its cache split by A2DLC_CHANGED")
+	}
+	if suiteKey("t", a, onlyTestsCmd, "d") == suiteKey("t", diffTestsSameSrc, onlyTestsCmd, "d") {
+		t.Fatal("command reading A2DLC_TESTS shared a key across different A2DLC_TESTS")
+	}
+
+	onlyChangedCmd := "select $A2DLC_CHANGED"
+	if suiteKey("t", a, onlyChangedCmd, "d") != suiteKey("t", diffTestsSameSrc, onlyChangedCmd, "d") {
+		t.Fatal("command reading only A2DLC_CHANGED had its cache split by A2DLC_TESTS")
+	}
+	if suiteKey("t", a, onlyChangedCmd, "d") == suiteKey("t", sameTestsDiffSrc, onlyChangedCmd, "d") {
+		t.Fatal("command reading A2DLC_CHANGED shared a key across different A2DLC_CHANGED")
+	}
+}
+
+// TestGateNOPOverlayDoesNotUseCandidateCache ensures gateNOP never serves an unoverlaid cached candidate result when
+// --tests-overlay supplies overlaid test files.
+func TestGateNOPOverlayDoesNotUseCandidateCache(t *testing.T) {
+	a, _, tf, dir := gatesRepo(t)
+	write(t, dir, "src/lib/f.ts", "export const f = 1\nIMPL old\nIMPL added\n")
+	write(t, dir, "tests/n.t", "test_added uses:added\n")
+	v1, err := a.Check(context.Background(), "")
+	if err != nil || v1.Verdict != contract.PASS {
+		t.Fatalf("plain check: err=%v v=%s", err, v1.Verdict)
+	}
+
+	overlayDir := t.TempDir()
+	write(t, overlayDir, "tests/o.t", "test_overlaid uses:added\n")
+	before := len(tf.runs)
+	v2, err := a.CheckWith(context.Background(), "", CheckOptions{TestsOverlay: overlayDir})
+	if err != nil || v2.Verdict != contract.PASS {
+		t.Fatalf("overlay check: err=%v v=%s gates=%+v tests=%+v cov=%+v", err, v2.Verdict, v2.TestGates, v2.Tests, v2.Coverage)
+	}
+	if _, ok := testsOf(v2)["test_overlaid"]; !ok {
+		t.Fatalf("overlaid testcase missing from verdict (served stale cache?): %+v", v2.Tests)
+	}
+	if len(tf.runs) == before {
+		t.Fatalf("overlaid gateNOP did not run test runner")
 	}
 }
