@@ -393,6 +393,9 @@ func TestTier0ChangedTestsAndStage4GateNOPShareCandidateCache(t *testing.T) {
 	if g := v4.TestGates.Baseline; g.Cached || g.CandidateCached {
 		t.Fatalf("Stage 4 baseline must miss Stage -1 (different A2DLC_STAGE/selection) and Tier 0 (different command), got %+v", g)
 	}
+	if !v4.TestGates.NOPOracle.CandidateCached {
+		t.Fatalf("Stage 4 nop_oracle must report CandidateCached=true when hitting Tier 0 cache: %+v", v4.TestGates.NOPOracle)
+	}
 	if v4.Coverage == nil || len(v4.Coverage.Files) == 0 {
 		t.Fatalf("Stage 4 lost coverage on cached gateNOP candidate: %+v", v4.Coverage)
 	}
@@ -422,6 +425,9 @@ func TestTier0ChangedTestsAndStage4GateNOPShareCandidateCache(t *testing.T) {
 	}
 	if g := vPub.TestGates.Baseline; !g.Cached || !g.CandidateCached {
 		t.Fatalf("Publisher gateBaseline missed cache across stripped setup/replay files: %+v", g)
+	}
+	if !vPub.TestGates.NOPOracle.CandidateCached {
+		t.Fatalf("Publisher nop_oracle must report CandidateCached=true: %+v", vPub.TestGates.NOPOracle)
 	}
 	if !reflect.DeepEqual(v4.Coverage, vPub.Coverage) {
 		t.Fatalf("Publisher coverage mismatch: stage4=%+v pub=%+v", v4.Coverage, vPub.Coverage)
@@ -465,15 +471,15 @@ func TestGateNOPOverlayDoesNotUseCandidateCache(t *testing.T) {
 	write(t, dir, "src/lib/f.ts", "export const f = 1\nIMPL old\nIMPL added\n")
 	write(t, dir, "tests/n.t", "test_added uses:added\n")
 	v1, err := a.Check(context.Background(), "")
-	if err != nil || v1.Verdict != contract.PASS {
-		t.Fatalf("plain check: err=%v v=%s", err, v1.Verdict)
+	if err != nil || v1.Verdict != contract.PASS || v1.TestGates.NOPOracle.CandidateCached {
+		t.Fatalf("plain check: err=%v v=%s nop=%+v", err, v1.Verdict, v1.TestGates.NOPOracle)
 	}
 
 	overlayDir := t.TempDir()
 	write(t, overlayDir, "tests/o.t", "test_overlaid uses:added\n")
 	before := len(tf.runs)
 	v2, err := a.CheckWith(context.Background(), "", CheckOptions{TestsOverlay: overlayDir})
-	if err != nil || v2.Verdict != contract.PASS {
+	if err != nil || v2.Verdict != contract.PASS || v2.TestGates.NOPOracle.CandidateCached {
 		t.Fatalf("overlay check: err=%v v=%s gates=%+v tests=%+v cov=%+v", err, v2.Verdict, v2.TestGates, v2.Tests, v2.Coverage)
 	}
 	if _, ok := testsOf(v2)["test_overlaid"]; !ok {

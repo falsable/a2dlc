@@ -409,6 +409,25 @@ const drive = async (fn: (...a: unknown[]) => unknown, a: unknown[]): Promise<Re
 };
 const text = (v: unknown) => (JSON.stringify(v, (_k, x) => (x === undefined ? '<undefined>' : typeof x === 'bigint' ? `${x}n` : x)) ?? 'undefined').slice(0, 300);
 
+function stripUndefinedKeys(v: unknown, seen = new Map<object, unknown>()): unknown {
+  if (v === null || typeof v !== 'object') return v;
+  if (seen.has(v)) return seen.get(v);
+  if (Array.isArray(v)) {
+    const arr: unknown[] = new Array(v.length);
+    seen.set(v, arr);
+    for (let i = 0; i < v.length; i++) arr[i] = stripUndefinedKeys(v[i], seen);
+    return arr;
+  }
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return v;
+  const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+  seen.set(v, out);
+  for (const [k, val] of Object.entries(v)) {
+    if (val !== undefined) out[k] = stripUndefinedKeys(val, seen);
+  }
+  return out;
+}
+
 // Compares the two versions of one target and writes the verdict into t. A FAIL needs a counterexample from calls that both
 // returned or both raised. A call that touched the network, the filesystem or a timer, returned a server or a function, or
 // did not settle is no evidence for a PASS, so the target is INCONCLUSIVE with that reason (a FAIL found elsewhere stays FAIL).
@@ -436,7 +455,9 @@ async function judge(
         }
         if (effect || unjudged.opaque || unjudged.stray || unjudged.suspended) return true;
         if (!('ok' in x || 'lanza' in x) || !('ok' in y || 'lanza' in y)) return true;
-        return isDeepStrictEqual(x, y);
+        // Plain-object properties set to undefined serialize identically in JSON and match idiomatic TypeScript
+        // optional properties; strip them on plain objects only so arrays, Maps, nulls, and non-undefined values stay strict (AGENTS.md C3).
+        return isDeepStrictEqual(stripUndefinedKeys(x), stripUndefinedKeys(y));
       }),
       { numRuns: EXAMPLES, seed: SEED },
     ));
