@@ -6,16 +6,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/falsable/a2dlc/internal/contract"
 )
 
 // Invocation is the result of a role after its retries: the valid response (nil if none was valid), the /out folder of
-// the attempt that counted, and the ledger entries it left.
+// the attempt that counted, and the ledger entries it left. AuthErr is set when a RoleError carries an authentication
+// failure (401/403/Not logged in), stopping retries and subsequent rounds immediately.
 type Invocation struct {
 	Response *contract.RoleResponse
 	OutDir   string
 	Entries  []contract.LedgerEntry
+	AuthErr  string
 }
 
 // Invoke launches a role: builds /in with request.json and the artifacts that the policy lets it see, runs it, validates
@@ -180,8 +183,36 @@ func (m *Machine) invokeWith(ctx context.Context, role string, r contract.Role, 
 			invocation.Response, invocation.OutDir = &resp, out
 			return invocation, nil
 		}
+		if entry.Status == contract.RoleError && isAuthError(resp.Reason) {
+			invocation.AuthErr = resp.Reason
+			return invocation, nil
+		}
 	}
 	return invocation, nil
+}
+
+// isAuthError reports whether a role error reason indicates rejected or missing model credentials (401/403).
+// Retrying across attempts, rounds, or tier_up cannot fix invalid credentials.
+func isAuthError(reason string) bool {
+	lower := strings.ToLower(reason)
+	for _, needle := range []string{
+		"authentication_failed",
+		"authentication_error",
+		"not logged in",
+		"invalid x-api-key",
+		"invalid api key",
+		"invalid_api_key",
+		"http 401",
+		"401 unauthorized",
+		"status 401",
+		"http 403",
+		"403 forbidden",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // invalidResponse applies to response.json what role-response.schema.json requires and DecodeStrictBytes does not check
