@@ -38,8 +38,8 @@ func (m *fakeEngine) Tier0(_ context.Context, _ contract.EngineConfig, req contr
 	}
 	seenPolicy = b.Policy
 	for _, p := range b.Probes {
-		if *p.Expr == "fake" {
-			r.Findings = append(r.Findings, contract.Tier0Finding{Kind: contract.Tier0Probe, File: *p.File, Message: p.ID + " gave false"})
+		if p.Expr != nil && *p.Expr == "fake" {
+			r.Findings = append(r.Findings, contract.Tier0Finding{Kind: contract.Tier0Probe, File: p.TargetFile(), Message: p.ID + " gave false"})
 		}
 	}
 	r.OK = len(r.Findings) == 0
@@ -159,5 +159,23 @@ func TestCheckJudgesCandidateNotWorktree(t *testing.T) {
 	}
 	if v, err = a.Check(context.Background(), "HEAD"); err != nil || v.Verdict != contract.PASS {
 		t.Fatalf("%v %s", err, v.Verdict)
+	}
+}
+
+func TestTier0RoutesStructuredProbeByTargetFileWithoutFileField(t *testing.T) {
+	a, _, _ := newRepo(t)
+	c := candidateOf(t, a, map[string]string{"src/lib/f.ts": "export const f = 2\n"})
+	target := "src/lib/f.ts::f"
+	probes := []contract.Probe{{
+		ID:          "ESC-1",
+		Description: "keeps base output",
+		Input:       "[]",
+		Expected:    "1",
+		Kind:        "example",
+		Target:      &target,
+	}}
+	r, without, err := a.Tier0(context.Background(), "HEAD", c, probes)
+	if err != nil || !r.OK || !r.Reviewed || len(without) != 0 {
+		t.Fatalf("err=%v resp=%+v without=%v", err, r, without)
 	}
 }

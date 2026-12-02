@@ -51,3 +51,28 @@ func TestIntentValidateDeliveryRings(t *testing.T) {
 		t.Fatal("delivery without writes accepted")
 	}
 }
+
+func TestProbeTargetFileAndExecutable(t *testing.T) {
+	file := "src/f.py"
+	expr := "f(2) == 4"
+	target := "src/g.py::g"
+	if p := (Probe{ID: "BP-1", Description: "d", Input: "x=2", Expected: "4", Kind: "example", File: &file, Expr: &expr}); !p.Executable() || p.TargetFile() != "src/f.py" {
+		t.Fatalf("file+expr probe: executable=%v targetFile=%q", p.Executable(), p.TargetFile())
+	}
+	if p := (Probe{ID: "ESC-1", Description: "d", Input: "x=2", Expected: "4", Kind: "example", Target: &target}); !p.Executable() || p.TargetFile() != "src/g.py" {
+		t.Fatalf("structured example probe: executable=%v targetFile=%q", p.Executable(), p.TargetFile())
+	}
+	if p := (Probe{ID: "ESC-2", Description: "d", Input: "x=2", Expected: "4", Kind: "property", Target: &target}); p.Executable() {
+		t.Fatal("property probe without expr must not be executable")
+	}
+	for _, bad := range []string{"src/g.py", "src/g.py::", "::g", "a:b::g", ""} {
+		badTarget := bad
+		p := Probe{ID: "ESC-3", Description: "d", Input: "x=2", Expected: "4", Kind: "example", Target: &badTarget}
+		if p.Executable() {
+			t.Fatalf("invalid target %q must not be executable", bad)
+		}
+		if err := p.Validate(); err == nil {
+			t.Fatalf("invalid target %q passed Validate", bad)
+		}
+	}
+}

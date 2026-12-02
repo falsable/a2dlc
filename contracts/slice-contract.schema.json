@@ -94,6 +94,7 @@
         "expected": { "type": "string", "minLength": 1 },
         "kind": { "enum": ["example", "property", "negative"] },
         "file": { "type": "string", "minLength": 1, "description": "Optional, with expr: file of the candidate, relative to the repo, whose module Tier 0 imports to evaluate expr." },
+        "target": { "type": "string", "minLength": 1, "pattern": "^[^:]+::.+$", "description": "Optional: <file>::<symbol> target for a structured example probe (e.g. from propose --from-escalations or intent.probes) evaluated directly by Tier 0." },
         "assumption": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$", "description": "Optional: id of the S* assumption this probe checks (consensus probe, §5 Stage 1 step 4). Each catalogue assumption with status accepted requires at least one probe that cites it: agreement between families is not correctness. Validate requires the id to exist among the contract's assumptions." },
         "expr": { "type": "string", "minLength": 1, "description": "Optional, with file: the compiled assertion (protocol §5 Stage 1 step 5), a boolean expression in the engine's language evaluated with the module's top-level names in view; the Python engine adds raises(Exc, f, *args, **kwargs). A probe without expr is not run by Tier 0: it stays as unchecked in the candidate." }
       },

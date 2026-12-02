@@ -96,12 +96,17 @@ func (a App) ProposeFromEscalations(now time.Time) (contract.Proposals, error) {
 			}
 			seen[h] = true // two runs that found the same counterexample give one proposal
 			file, symbol, _ := strings.Cut(e.Target, "::")
+			target := e.Target
+			probe := contract.Probe{Description: symbol + " keeps the base's result for " + ce.Args,
+				Input: ce.Args, Expected: ce.Old, Kind: "example", Target: &target}
+			if file != "" {
+				probe.File = &file
+			}
 			doc.Proposals = append(doc.Proposals, contract.Proposal{
 				Hash: h, Target: e.Target, File: file, Source: contract.ProposalSource{EscalationID: e.ID, Kind: e.Kind},
 				Property: fmt.Sprintf("For %s(%s) the function returns %s, as on the base; a candidate that returns %s there was found by an earlier run.",
 					symbol, ce.Args, ce.Old, ce.New),
-				Probe: contract.Probe{Description: symbol + " keeps the base's result for " + ce.Args,
-					Input: ce.Args, Expected: ce.Old, Kind: "example"},
+				Probe: probe,
 			})
 		}
 	}

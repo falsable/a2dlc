@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 // Types of Stage 1 of a2dlc run (block 6, ADR meta/0004 amendment 2026-10-17): the slice contract S* and its
@@ -56,7 +57,8 @@ type SpecError struct {
 }
 
 // Probe is a boundary probe of S* (§6.1). File and Expr, optional and together, are the compiled assertion that Tier 0
-// evaluates in the language engine (Executable); without them the probe stays unchecked on the candidate.
+// evaluates in the language engine (Executable); or Kind "example" with Target (<file>::<symbol>), Input, and Expected
+// is evaluated directly by Tier 0. Without them the probe stays unchecked on the candidate.
 type Probe struct {
 	ID          string  `json:"id"`
 	Description string  `json:"description"`
@@ -64,14 +66,32 @@ type Probe struct {
 	Expected    string  `json:"expected"`
 	Kind        string  `json:"kind"`
 	File        *string `json:"file,omitempty"`
+	Target      *string `json:"target,omitempty"`
 	Expr        *string `json:"expr,omitempty"`
 	// Assumption (optional): id of the S* assumption that the probe checks; a catalogue assumption with status accepted requires one (stage1.go).
 	Assumption *string `json:"assumption,omitempty"`
 }
 
-// Executable reports whether Tier 0 can run the probe: it carries file and expr.
+// TargetFile returns *p.File if non-nil and non-empty, else the <file> before "::" of *p.Target if non-nil.
+func (p Probe) TargetFile() string {
+	if p.File != nil && *p.File != "" {
+		return *p.File
+	}
+	if p.Target != nil {
+		if file, _, ok := strings.Cut(*p.Target, "::"); ok {
+			return file
+		}
+	}
+	return ""
+}
+
+// Executable reports whether Tier 0 can run the probe: either it carries file+expr, or it is a structured example probe
+// with target (<file>::<symbol>), input, and expected.
 func (p Probe) Executable() bool {
-	return p.File != nil && *p.File != "" && p.Expr != nil && *p.Expr != ""
+	if p.File != nil && *p.File != "" && p.Expr != nil && *p.Expr != "" {
+		return true
+	}
+	return p.Kind == "example" && p.Target != nil && probeTargetRe.MatchString(*p.Target) && p.Input != "" && p.Expected != ""
 }
 
 type Assumption struct {
@@ -168,12 +188,34 @@ const AssumptionAccepted = "accepted"
 
 var (
 	// sliceRe lives in intent.go
-	probeIDRe    = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
-	assumptionRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
-	probeKind    = map[string]bool{"example": true, "property": true, "negative": true}
-	assumpSource = map[string]bool{FromCatalogue: true, FromSpecifier: true}
-	assumpStatus = map[string]bool{AssumptionOpen: true, AssumptionAccepted: true, "rejected": true}
+	probeIDRe     = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
+	probeTargetRe = regexp.MustCompile(`^[^:]+::.+$`)
+	assumptionRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
+	probeKind     = map[string]bool{"example": true, "property": true, "negative": true}
+	assumpSource  = map[string]bool{FromCatalogue: true, FromSpecifier: true}
+	assumpStatus  = map[string]bool{AssumptionOpen: true, AssumptionAccepted: true, "rejected": true}
 )
+
+// Validate checks a probe against slice-contract.schema.json#/$defs/probe.
+func (p Probe) Validate() error {
+	switch {
+	case !probeIDRe.MatchString(p.ID):
+		return fmt.Errorf("probe id %q is invalid", p.ID)
+	case p.Description == "" || p.Input == "" || p.Expected == "":
+		return fmt.Errorf("probe %s: description, input and expected are required", p.ID)
+	case !probeKind[p.Kind]:
+		return fmt.Errorf("probe %s: unknown kind %q", p.ID, p.Kind)
+	case p.File != nil && *p.File == "":
+		return fmt.Errorf("probe %s: empty file", p.ID)
+	case p.Expr != nil && *p.Expr == "":
+		return fmt.Errorf("probe %s: empty expr", p.ID)
+	case p.Target != nil && !probeTargetRe.MatchString(*p.Target):
+		return fmt.Errorf("probe %s: invalid target %q (want <file>::<symbol>)", p.ID, *p.Target)
+	case p.Assumption != nil && !assumptionRe.MatchString(*p.Assumption):
+		return fmt.Errorf("probe %s: invalid assumption %q", p.ID, *p.Assumption)
+	}
+	return nil
+}
 
 // Validate checks what DecodeStrict does not see of slice-contract.schema.json: required fields (a nil slice means a
 // missing field or null), enums, patterns, a consistent pi_S and unique ids. What comes from an LLM is validated here
@@ -221,15 +263,11 @@ func (c SliceContract) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, p := range c.Probes {
-		switch {
-		case !probeIDRe.MatchString(p.ID):
-			return fmt.Errorf("probe id %q is invalid", p.ID)
-		case seen[p.ID]:
+		if err := p.Validate(); err != nil {
+			return err
+		}
+		if seen[p.ID] {
 			return fmt.Errorf("probe %s repeated", p.ID)
-		case p.Description == "" || p.Input == "" || p.Expected == "":
-			return fmt.Errorf("probe %s: description, input and expected are required", p.ID)
-		case !probeKind[p.Kind]:
-			return fmt.Errorf("probe %s: unknown kind %q", p.ID, p.Kind)
 		}
 		seen[p.ID] = true
 	}

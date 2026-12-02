@@ -53,6 +53,8 @@ type Intent struct {
 	Acceptance    []string      `json:"acceptance"`
 	// RejectedAlternatives (§6.3): discarded alternatives, which the core passes to the Builder in its @a2dlc header.
 	RejectedAlternatives []string `json:"rejected_alternatives,omitempty"`
+	// Probes are regression or boundary probes carried by the intent and merged into Tier 0 (Stage 1 and Stage 3).
+	Probes []Probe `json:"probes,omitempty"`
 	// Boundary (CB-04, §7): nil means there is no boundary; with one, Stage 3 escalates if the builder crosses it (boundary.go).
 	Boundary *Boundary `json:"boundary,omitempty"`
 	// Delivery (Stage 7): nil leaves the stage skipped; with it, the binary builds delivery.json (integration.go).
@@ -149,6 +151,11 @@ func (in Intent) Validate() error {
 	for _, a := range in.RejectedAlternatives {
 		if a == "" {
 			return fmt.Errorf("rejected_alternatives has an empty element")
+		}
+	}
+	for _, p := range in.Probes {
+		if err := p.Validate(); err != nil {
+			return err
 		}
 	}
 	if in.Boundary != nil {

@@ -68,8 +68,8 @@ func ValidateTier0(req contract.Request, resp contract.Tier0Response) error {
 		}
 	}
 	for _, p := range b.Probes {
-		if p.File != nil {
-			request[*p.File] = true
+		if f := p.TargetFile(); f != "" {
+			request[f] = true
 		}
 	}
 	for _, f := range resp.Findings {
