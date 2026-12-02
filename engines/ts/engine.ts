@@ -237,7 +237,66 @@ function arbOf(t: ts.Type, ch: ts.TypeChecker, literals: ReturnType<typeof harve
   throw new NoDerivable(`type not derivable: ${ch.typeToString(t)}`);
 }
 
-function argsArb(name: string, sf: ts.SourceFile, ch: ts.TypeChecker, literals: ReturnType<typeof harvest>, typed: { ok: boolean }) {
+function hasExportModifier(node: ts.Node): boolean {
+  const mods = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
+  return Boolean(mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+}
+
+function arityFromParams(params: readonly ts.ParameterDeclaration[]): number | undefined {
+  return params.some((p) => Boolean(p.dotDotDotToken)) ? undefined : params.length;
+}
+
+function baseArityOf(name: string, baseSf: ts.SourceFile): number | undefined {
+  const dot = name.indexOf('.');
+  if (dot > 0) {
+    const clsName = name.slice(0, dot);
+    const methodName = name.slice(dot + 1);
+    for (const st of baseSf.statements) {
+      if (!ts.isClassDeclaration(st) || !hasExportModifier(st) || st.name?.text !== clsName) continue;
+      for (const m of st.members) {
+        if (!ts.isMethodDeclaration(m) || !m.body) continue;
+        const mName = ts.isIdentifier(m.name) || ts.isStringLiteral(m.name) ? m.name.text : undefined;
+        if (mName === methodName) return arityFromParams(m.parameters);
+      }
+    }
+    return undefined;
+  }
+  for (const st of baseSf.statements) {
+    if (!hasExportModifier(st)) continue;
+    if (ts.isFunctionDeclaration(st) && st.body && st.name?.text === name) {
+      return arityFromParams(st.parameters);
+    }
+    if (ts.isVariableStatement(st)) {
+      for (const decl of st.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || decl.name.text !== name || !decl.initializer) continue;
+        if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
+          return arityFromParams(decl.initializer.parameters);
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function paramsArb(sig: ts.Signature, memDecl: ts.Declaration, ch: ts.TypeChecker, literals: ReturnType<typeof harvest>, typed: { ok: boolean }, baseArity?: number) {
+  const rawParams = sig.getParameters();
+  const rawDecls = rawParams.map((p) => p.valueDeclaration as ts.ParameterDeclaration | undefined);
+  let limit = rawParams.length;
+  if (baseArity !== undefined && limit > baseArity) {
+    const trailingAllOptional = rawDecls.slice(baseArity).every((pd) => Boolean(pd && (pd.questionToken || pd.initializer)));
+    if (trailingAllOptional) limit = baseArity;
+  }
+  const args = rawParams.slice(0, limit).map((p, i) => {
+    const pd = rawDecls[i];
+    if (pd?.dotDotDotToken) throw new NoDerivable('rest parameter');
+    let a = arbOf(ch.getTypeOfSymbolAtLocation(p, pd ?? memDecl), ch, literals, 0, typed);
+    if (pd && (pd.questionToken || pd.initializer)) a = fc.option(a, { nil: undefined });
+    return a;
+  });
+  return fc.tuple(...args);
+}
+
+function argsArb(name: string, sf: ts.SourceFile, ch: ts.TypeChecker, literals: ReturnType<typeof harvest>, typed: { ok: boolean }, baseArity?: number) {
   const dot = name.indexOf('.');
   if (dot > 0) {
     const clsName = name.slice(0, dot);
@@ -254,14 +313,7 @@ function argsArb(name: string, sf: ts.SourceFile, ch: ts.TypeChecker, literals: 
     if (!memDecl) throw new NoDerivable('no method declaration');
     const sig = ch.getTypeOfSymbolAtLocation(memSym, memDecl).getCallSignatures()[0];
     if (!sig) throw new NoDerivable('method not callable');
-    const params = sig.getParameters().map((p) => {
-      const pd = p.valueDeclaration as ts.ParameterDeclaration | undefined;
-      if (pd?.dotDotDotToken) throw new NoDerivable('rest parameter');
-      let a = arbOf(ch.getTypeOfSymbolAtLocation(p, pd ?? memDecl), ch, literals, 0, typed);
-      if (pd && (pd.questionToken || pd.initializer)) a = fc.option(a, { nil: undefined });
-      return a;
-    });
-    return fc.tuple(...params);
+    return paramsArb(sig, memDecl, ch, literals, typed, baseArity);
   }
   const sym = ch.getSymbolAtLocation(sf)?.exports?.get(ts.escapeLeadingUnderscores(name));
   if (!sym) throw new NoDerivable('no exported symbol');
@@ -270,14 +322,7 @@ function argsArb(name: string, sf: ts.SourceFile, ch: ts.TypeChecker, literals: 
   if (!decl) throw new NoDerivable('no declaration');
   const sig = ch.getTypeOfSymbolAtLocation(target, decl).getCallSignatures()[0];
   if (!sig) throw new NoDerivable('not callable');
-  const params = sig.getParameters().map((p) => {
-    const pd = p.valueDeclaration as ts.ParameterDeclaration | undefined;
-    if (pd?.dotDotDotToken) throw new NoDerivable('rest parameter');
-    let a = arbOf(ch.getTypeOfSymbolAtLocation(p, pd ?? decl), ch, literals, 0, typed);
-    if (pd && (pd.questionToken || pd.initializer)) a = fc.option(a, { nil: undefined });
-    return a;
-  });
-  return fc.tuple(...params);
+  return paramsArb(sig, decl, ch, literals, typed, baseArity);
 }
 
 // ---------- comparison ----------
@@ -446,7 +491,16 @@ async function judge(
     const r = await sandboxed(() => fc.check(
       fc.asyncProperty(args, async (a) => {
         if (effect || unjudged.opaque || unjudged.stray || unjudged.suspended) return true; // already not judgeable: stop spending the budget
-        const x = await drive(old, a), y = await drive(fresh, a);
+        const realDateNow = Date.now;
+        const fixedNow = realDateNow();
+        Date.now = () => fixedNow;
+        let x: Result, y: Result;
+        try {
+          x = await drive(old, a);
+          y = await drive(fresh, a);
+        } finally {
+          Date.now = realDateNow;
+        }
         for (const [side, res] of [['old', x], ['new', y]] as const) {
           if ('ok' in res) seen[side].ok++;
           else if ('lanza' in res) seen[side].raised++;
@@ -593,7 +647,7 @@ for (const file of req.changed_files as string[]) {
     }
     let args: fc.Arbitrary<unknown[]>;
     try {
-      args = ov ?? argsArb(name, candSf, ch, literals, typed);
+      args = ov ?? argsArb(name, candSf, ch, literals, typed, baseArityOf(name, baseSf));
     } catch (e) {
       inconclusive((e as Error).message.slice(0, 200));
       t.typed = false;
