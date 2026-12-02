@@ -371,6 +371,8 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 		var resp contract.BuilderResponse
 		noAnswer := ""
 		switch {
+		case invocation.AuthErr != "":
+			return buildResult{status: contract.StageFailed, reason: "authentication failed (not retried): " + invocation.AuthErr}, nil
 		case invocation.Response == nil:
 			// a CLI stopped by its budget mid-edit gives no answer but can leave a candidate: the core judges the tree, not the claim
 			noAnswer = fmt.Sprintf("the builder did not give a valid answer in %d attempts", len(invocation.Entries))
