@@ -1,26 +1,33 @@
-# Template for a repo that adopts a2dlc: copy to .github/workflows/a2dlc.yml (ADR meta/0004, CI strategy).
+# Template for a repo that adopts a2dlc: copy a2dlc.yml and format_pr_comment.py to .github/workflows/
+# (ADR meta/0004, CI strategy).
 #
 # It is an audit, not a boundary: with a direct push to main, CI does not block; if it fails, the commit must be reverted.
+# On pull requests to main, CI runs `a2dlc check` and posts/updates a single comment (marked `<!-- a2dlc-check -->`)
+# with any counterexamples, failing tests, or pending waivers.
 # What blocks is the agent's hook plus the pre-push. CI is the authority because the allowed keys live here, outside the
 # agent's reach.
 #
 # The cost grows with the risk, not with the pushes:
-#   - `paths` = the globs of engines[].paths in .a2dlc/config.json, plus .a2dlc/**. A push without covered code costs 0.
+#   - `paths` = the globs of engines[].paths in .a2dlc/config.json, plus .a2dlc/**. A push/PR without covered code costs 0.
 #   - check only analyzes the pure functions that changed (it is not a suite).
 #   - max_files in the config caps each run; above it, it gives INCONCLUSIVE with the list of what was not run.
 #   - cancel-in-progress: a burst of pushes pays for one run.
 #
 # Repo requirements:
 #   - Variable A2DLC_ALLOWED_SIGNERS: the contents of allowed_signers ("<principal> <public key>" per line).
-#   - Secret A2DLC_DOWNLOAD: fine-grained read-only token over falsable/a2dlc, to download the binary from the release,
-#     which is private. The automatic token of another repo cannot read it.
-#   - Engine images: ghcr.io/falsable/a2dlc-engine-{ts,py,bb,bb-go}, private. Their digests are in IMAGENES.txt of each
+#   - Secret A2DLC_DOWNLOAD (optional): fine-grained read-only token over falsable/a2dlc if downloading from a private
+#     release; public releases fall back to github.token.
+#   - Engine images: ghcr.io/falsable/a2dlc-engine-{ts,py,bb,bb-go}. Their digests are in IMAGENES.txt of each
 #     release. In config.json use name@digest, or a step that does docker pull of the digest and retags it to the name
-#     the config uses (as .github/workflows/a2dlc.yml of a2dlc does). This repo needs read access on each package:
-#     GitHub → package → Package settings → Manage Actions access → add the repo (Read).
+#     the config uses (as .github/workflows/a2dlc.yml of a2dlc does).
 name: a2dlc
 on:
   push:
+    branches: [main]
+    paths:
+      - 'src/lib/**'   # ← the globs of engines[].paths
+      - '.a2dlc/**'
+  pull_request:
     branches: [main]
     paths:
       - 'src/lib/**'   # ← the globs of engines[].paths
@@ -31,6 +38,7 @@ concurrency:
 permissions:
   contents: read
   packages: read
+  pull-requests: write
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -43,7 +51,7 @@ jobs:
           fetch-depth: 0
       - name: a2dlc binary (pinned and verified release)
         env:
-          GH_TOKEN: ${{ secrets['A2DLC_DOWNLOAD'] }}
+          GH_TOKEN: ${{ secrets.A2DLC_DOWNLOAD || github.token }}
         run: |
           gh release download "$A2DLC_VERSION" -R falsable/a2dlc -p a2dlc-linux-amd64 -p SHA256SUMS -D "$RUNNER_TEMP/a2dlc"
           cd "$RUNNER_TEMP/a2dlc" && sha256sum --ignore-missing -c SHA256SUMS && chmod +x a2dlc-linux-amd64
@@ -54,6 +62,42 @@ jobs:
       - name: a2dlc check
         env:
           A2DLC_ALLOWED_SIGNERS_DATA: ${{ vars.A2DLC_ALLOWED_SIGNERS }}
-          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         # The first push of a branch brings BEFORE=0000…: check does not resolve the base and exits 2 (INCONCLUSIVE), never PASS.
-        run: '"$RUNNER_TEMP/a2dlc/a2dlc-linux-amd64" check --base "$BEFORE" --require-signatures'
+        run: |
+          set +e
+          "$RUNNER_TEMP/a2dlc/a2dlc-linux-amd64" check --base "$BASE_SHA" --require-signatures
+          rc=$?
+          set -e
+
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
+            script=""
+            for candidate in .github/workflows/format_pr_comment.py .github/scripts/format_pr_comment.py templates/ci/format_pr_comment.py; do
+              if [ -f "$candidate" ]; then
+                script="$candidate"
+                break
+              fi
+            done
+            if [ -n "$script" ]; then
+              python3 "$script" .a2dlc/verdict.json --exit-status "$rc" > "$RUNNER_TEMP/a2dlc-comment.md"
+              python3 -c 'import json, sys; open(sys.argv[2], "w", encoding="utf-8").write(json.dumps({"body": open(sys.argv[1], encoding="utf-8").read()}))' \
+                "$RUNNER_TEMP/a2dlc-comment.md" "$RUNNER_TEMP/a2dlc-comment.json"
+              comment_id=$(
+                gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                  --jq '[.[] | select((.body // "") | startswith("<!-- a2dlc-check -->"))][0].id // empty' \
+                  | head -n 1
+              )
+              if [ -n "$comment_id" ]; then
+                gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" --input "$RUNNER_TEMP/a2dlc-comment.json" >/dev/null
+              else
+                gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input "$RUNNER_TEMP/a2dlc-comment.json" >/dev/null
+              fi
+            else
+              echo "format_pr_comment.py not found; skipping PR comment" >&2
+            fi
+          fi
+
+          exit "$rc"
