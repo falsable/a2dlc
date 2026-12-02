@@ -460,7 +460,8 @@ func (m *Machine) testsThatName(tests, sources []string) ([]string, error) {
 	return out, nil
 }
 
-// closeContract writes S* and, with the hash of contract.json as it stayed on disk, the locked probes.
+// closeContract writes S* and, with the hash of contract.json as it stayed on disk, the locked probes (including any
+// probes declared in intent.json).
 func (m *Machine) closeContract(s contract.SliceContract) (string, error) {
 	artifact, err := m.writeArtifact(ArtContract, s)
 	if err != nil {
@@ -470,7 +471,15 @@ func (m *Machine) closeContract(s contract.SliceContract) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = m.writeArtifact(ArtProbes, contract.Probes{SchemaVersion: contract.SchemaVersion, SliceID: s.SliceID, ContractHash: h, Probes: s.Probes})
+	intentProbes, err := m.readIntentProbes()
+	if err != nil {
+		return "", err
+	}
+	probes := mergeProbes(s.Probes, intentProbes)
+	if probes == nil {
+		probes = []contract.Probe{}
+	}
+	_, err = m.writeArtifact(ArtProbes, contract.Probes{SchemaVersion: contract.SchemaVersion, SliceID: s.SliceID, ContractHash: h, Probes: probes})
 	return artifact, err
 }
 

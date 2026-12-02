@@ -43,7 +43,8 @@ func TestProposeFromEscalationsReadsTheEscalationsOfACheck(t *testing.T) {
 	if p.Hash != ProposalHash("src/lib/f.ts::f", "[]", "export const f = 1\n") {
 		t.Fatalf("hash %s is not the hash of target, args and old", p.Hash)
 	}
-	if p.Probe.Kind != "example" || p.Probe.Input != "[]" || p.Probe.Expected != "export const f = 1\n" || p.Probe.ID != "ESC-1" || p.Probe.Executable() {
+	if p.Probe.Kind != "example" || p.Probe.Input != "[]" || p.Probe.Expected != "export const f = 1\n" || p.Probe.ID != "ESC-1" ||
+		p.Probe.Target == nil || *p.Probe.Target != "src/lib/f.ts::f" || p.Probe.File == nil || *p.Probe.File != "src/lib/f.ts" || !p.Probe.Executable() {
 		t.Fatalf("probe: %+v", p.Probe)
 	}
 	if !strings.Contains(p.Property, "export const f = 1") || !strings.Contains(p.Property, "export const f = 2") {

@@ -1,0 +1,28 @@
+{
+ "schema_version": 1,
+ "slice_id": "pricing.discount.v1",
+ "mode": "lite",
+ "goal": "Fix discount rounding without breaking zero-price orders.",
+ "invariants": [],
+ "non_goals": [],
+ "criticality": "low",
+ "budget": {
+  "max_cost_usd": null,
+  "max_inner_iterations": 5,
+  "max_tier1_adversarial_rounds": 2,
+  "max_mutants": null
+ },
+ "critical_paths": [],
+ "acceptance": [],
+ "probes": [
+  {
+   "id": "ESC-1",
+   "description": "apply_discount keeps the base's result",
+   "input": "price=0, pct=100",
+   "expected": "0",
+   "kind": "invalid_kind",
+   "file": "src/pricing.py",
+   "target": "src/pricing.py::apply_discount"
+  }
+ ]
+}

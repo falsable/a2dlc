@@ -70,9 +70,9 @@ func (m *Machine) computeRoute() (contract.Route, error) {
 			}
 			seen := map[string]bool{}
 			for _, p := range probes {
-				if p.File != nil && *p.File != "" && !seen[*p.File] {
-					seen[*p.File] = true
-					touched = append(touched, *p.File)
+				if f := p.TargetFile(); f != "" && !seen[f] {
+					seen[f] = true
+					touched = append(touched, f)
 				}
 			}
 			expected = len(touched) > 0

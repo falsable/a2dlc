@@ -1484,25 +1484,104 @@ ns["raises"] = raises
 sys.exit(0 if eval(compile(sys.argv[2], "<probe>", "eval"), ns) else 3)
 """
 
+EXAMPLE_PROBE_SCRIPT = """
+import ast, importlib, sys
+m = importlib.import_module(sys.argv[1])
+ns = dict(vars(m))
+obj = m
+for part in sys.argv[2].split("."):
+    obj = getattr(obj, part)
+inp = sys.argv[3].strip()
+if inp.startswith("(") and inp.endswith(")"):
+    inner = inp[1:-1].strip()
+    if not inner:
+        inp = ""
+    else:
+        try:
+            ast.parse(f"_f({inner})", mode="eval")
+            inp = inner
+        except SyntaxError:
+            pass
+args, kwargs = ((), {}) if not inp else eval(compile(f"_call({inp})", "<input>", "eval"), {"_call": lambda *a, **k: (a, k), **ns})
+expected_s = sys.argv[4]
+try:
+    actual = obj(*args, **kwargs)
+except Exception as exc:
+    if expected_s.startswith("raises ") and f"raises {exc!r}" == expected_s:
+        sys.exit(0)
+    raise
+try:
+    exp = eval(compile(expected_s, "<expected>", "eval"), ns)
+except (SyntaxError, NameError):
+    if expected_s.startswith("returns "):
+        inner_exp = expected_s[len("returns "):]
+        try:
+            exp = eval(compile(inner_exp, "<expected>", "eval"), ns)
+            if actual == exp:
+                sys.exit(0)
+            print(f"got {actual!r}, expected {exp!r}")
+            sys.exit(3)
+        except (SyntaxError, NameError):
+            if repr(actual) == inner_exp:
+                sys.exit(0)
+            print(f"got {actual!r}, expected {inner_exp}")
+            sys.exit(3)
+    if repr(actual) == expected_s:
+        sys.exit(0)
+    print(f"got {actual!r}, expected {expected_s}")
+    sys.exit(3)
+if actual == exp:
+    sys.exit(0)
+print(f"got {actual!r}, expected {exp!r}")
+sys.exit(3)
+"""
+
+
+def _is_example_probe(p: dict) -> bool:
+    target = p.get("target") or ""
+    if p.get("kind") != "example" or "::" not in target:
+        return False
+    file, sym = target.split("::", 1)
+    return bool(file and sym and p.get("input") and p.get("expected"))
+
 
 def probe(p: dict) -> dict | None:
     """Runs a probe in its own process against the candidate imported as a2dlc_cand; None if it passes."""
-    rc, out = run([sys.executable, "-c", PROBE_SCRIPT, f"a2dlc_cand.{module(p['file'])}", p["expr"]], TIMEOUT_PROBE_S)
-    if rc == 0:
-        return None
-    if rc is None:
-        reason = f"exceeded {TIMEOUT_PROBE_S} s"
-    elif rc == 3:
-        reason = "returned false"
-    else:
-        last = out.strip().splitlines()[-1:] or [f"rc={rc}"]
-        reason = f"raised {last[0]}"
-    return {"kind": "probe", "file": p["file"], "line": None, "message": f"{p['id']}: {p['expr']} {reason}"[:300]}
+    if p.get("file") and p.get("expr"):
+        rc, out = run([sys.executable, "-c", PROBE_SCRIPT, f"a2dlc_cand.{module(p['file'])}", p["expr"]], TIMEOUT_PROBE_S)
+        if rc == 0:
+            return None
+        if rc is None:
+            reason = f"exceeded {TIMEOUT_PROBE_S} s"
+        elif rc == 3:
+            reason = "returned false"
+        else:
+            last = out.strip().splitlines()[-1:] or [f"rc={rc}"]
+            reason = f"raised {last[0]}"
+        return {"kind": "probe", "file": p["file"], "line": None, "message": f"{p['id']}: {p['expr']} {reason}"[:300]}
+    if _is_example_probe(p):
+        probe_file = p.get("file") or p["target"].split("::", 1)[0]
+        sym = p["target"].split("::", 1)[1]
+        rc, out = run([sys.executable, "-c", EXAMPLE_PROBE_SCRIPT, f"a2dlc_cand.{module(probe_file)}", sym,
+                       p["input"], p["expected"]], TIMEOUT_PROBE_S)
+        if rc == 0:
+            return None
+        if rc is None:
+            reason = f"exceeded {TIMEOUT_PROBE_S} s"
+        elif rc == 3:
+            reason = out.strip().splitlines()[-1] if out.strip() else "mismatch"
+        else:
+            last = out.strip().splitlines()[-1:] or [f"rc={rc}"]
+            reason = f"raised {last[0]}"
+        return {"kind": "probe", "file": probe_file, "line": None,
+                "message": f"{p['id']}: {sym}({p['input']}) != {p['expected']} ({reason})"[:300]}
+    return None
 
 
 def tier0(req: dict) -> int:
     base, cand = Path(req["base_dir"]), Path(req["candidate_dir"])
-    probes = [p for p in (req.get("budget") or {}).get("probes") or [] if p.get("file") and p.get("expr")]
+    probes = [p for p in (req.get("budget") or {}).get("probes") or []
+              if (p.get("file") and p.get("expr")) or _is_example_probe(p)]
     try:
         import pyflakes  # noqa: F401
     except ImportError:

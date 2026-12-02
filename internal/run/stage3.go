@@ -143,20 +143,61 @@ func stageTier0(ctx context.Context, m *Machine) (string, string, string, error)
 	return contract.StageDone, join(append([]string{note}, p.notes...)...), artifact, err
 }
 
-// readProbes are the S* probes that Stage 1 left in probes.json; nil if there is no file.
-func (m *Machine) readProbes() ([]contract.Probe, error) {
-	b, err := os.ReadFile(filepath.Join(m.dir, ArtProbes))
+// readIntentProbes reads intent.json if present, decodes Intent, and returns its Probes; nil if there is no intent.
+func (m *Machine) readIntentProbes() ([]contract.Probe, error) {
+	b, err := os.ReadFile(filepath.Join(m.dir, ArtIntent))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var probeFile contract.Probes
-	if err := contract.DecodeStrictBytes(b, &probeFile); err != nil {
-		return nil, fmt.Errorf("probes.json out of contract (contracts/probes.schema.json): %w", err)
+	in, err := decodeIntent(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s out of contract: %w", ArtIntent, err)
 	}
-	return probeFile.Probes, nil
+	return in.Probes, nil
+}
+
+// mergeProbes appends probes from extra whose ID is not already in base, preserving deterministic order.
+func mergeProbes(base, extra []contract.Probe) []contract.Probe {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base))
+	out := make([]contract.Probe, 0, len(base)+len(extra))
+	for _, p := range base {
+		seen[p.ID] = true
+		out = append(out, p)
+	}
+	for _, p := range extra {
+		if !seen[p.ID] {
+			seen[p.ID] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// readProbes returns the S* probes that Stage 1 left in probes.json merged with any probes declared in intent.json; nil if neither has probes.
+func (m *Machine) readProbes() ([]contract.Probe, error) {
+	var base []contract.Probe
+	b, err := os.ReadFile(filepath.Join(m.dir, ArtProbes))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err == nil {
+		var probeFile contract.Probes
+		if err := contract.DecodeStrictBytes(b, &probeFile); err != nil {
+			return nil, fmt.Errorf("probes.json out of contract (contracts/probes.schema.json): %w", err)
+		}
+		base = probeFile.Probes
+	}
+	extra, err := m.readIntentProbes()
+	if err != nil {
+		return nil, err
+	}
+	return mergeProbes(base, extra), nil
 }
 
 // tier0SinBuilder is Stage 3 when roles.json has no builder_primary: the candidate is already in the working tree. Its
@@ -694,8 +735,8 @@ func (m *Machine) engineLanguage(probes []contract.Probe) string {
 	} else {
 		var files []string
 		for _, p := range probes {
-			if p.File != nil && *p.File != "" {
-				files = append(files, *p.File)
+			if f := p.TargetFile(); f != "" {
+				files = append(files, f)
 			}
 		}
 		byEngine, _ := verdict.Assign(cfg.Engines, files)

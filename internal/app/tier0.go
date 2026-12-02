@@ -72,11 +72,12 @@ func (a App) Tier0With(ctx context.Context, base, candidate string, probes []con
 	unreviewed = append(unreviewed, noEngine...)
 	probesByEngine := map[int][]contract.Probe{}
 	for _, p := range probes {
-		if !p.Executable() {
-			unreviewed = append(unreviewed, "probe:"+p.ID) // without file/expr there is no assertion to run
+		file := p.TargetFile()
+		if !p.Executable() || file == "" {
+			unreviewed = append(unreviewed, "probe:"+p.ID) // without file/expr or target there is no assertion to run
 			continue
 		}
-		probesOfFile, without := verdict.Assign(cfg.Engines, []string{*p.File})
+		probesOfFile, without := verdict.Assign(cfg.Engines, []string{file})
 		if len(without) > 0 {
 			unreviewed = append(unreviewed, "probe:"+p.ID)
 			continue

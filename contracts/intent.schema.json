@@ -68,6 +68,11 @@
       "additionalProperties": false
     },
     "rejected_alternatives": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Discarded alternatives (§6.3): the core passes them to the Builder in the @a2dlc header as rejected_alternatives. Absent: []." },
+    "probes": {
+      "type": "array",
+      "description": "Regression or boundary probes carried by the intent (for example, accepted counterexamples from propose --from-escalations). Merged into probes.json in Stage 1 and Stage 3 so Tier 0 rejects regressions deterministically before Stage 4.",
+      "items": { "$ref": "slice-contract.schema.json#/$defs/probe" }
+    },
     "boundary": {
       "$ref": "#/$defs/boundary",
       "description": "Protected boundary of the slice (§7, CB-04): what the builder cannot touch. If Stage 3 crosses it, it escalates with protected_boundary; escalating privileges is a person's decision, who widens this boundary and re-runs (no waiver resolves it). Absent: there is no boundary."
