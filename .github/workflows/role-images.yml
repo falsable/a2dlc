@@ -1,0 +1,37 @@
+# Publishes the role image and the egress proxy on ghcr so `factory` installs without building them (factory-gcp.1).
+# Manual only: their tags are their own versions (roles/Dockerfile, roles/egress-proxy/Dockerfile), not the release's.
+name: role-images
+on:
+  workflow_dispatch:
+    inputs:
+      roles_tag:
+        description: a2dlc-roles tag (the version in roles/Dockerfile)
+        required: true
+        default: "0.20"
+      proxy_tag:
+        description: a2dlc-egress-proxy tag (the version in roles/egress-proxy/Dockerfile)
+        required: true
+        default: "0.1"
+permissions:
+  contents: read
+  packages: write
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and push
+        env:
+          GHCR_LOGIN: ${{ github.token }}
+          ROLES_TAG: ${{ inputs.roles_tag }}
+          PROXY_TAG: ${{ inputs.proxy_tag }}
+        run: |
+          r="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          printf '%s' "$GHCR_LOGIN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          fuente="org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+          docker build -q --label "$fuente" -t "$r/a2dlc-roles:$ROLES_TAG" roles
+          docker build -q --label "$fuente" -t "$r/a2dlc-egress-proxy:$PROXY_TAG" roles/egress-proxy
+          for n in "a2dlc-roles:$ROLES_TAG" "a2dlc-egress-proxy:$PROXY_TAG"; do
+            docker push -q "$r/$n"
+            docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$r/$n" | grep "^$r/"
+          done
