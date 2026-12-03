@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -182,6 +183,9 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 				secretVals[e.key] = e.val
 				stripped = true
 				continue
+			}
+			if provider && isGatewayURLEnv(e.key) {
+				secretVals[e.key] = e.val // the proxy route's target; the role itself gets the proxy URL
 			}
 			keys[e.key] = true
 			kept = append(kept, e.line)
@@ -554,6 +558,30 @@ func isProviderSecretKey(k string) bool {
 	return ok
 }
 
+// isGatewayURLEnv says whether k is the base-URL variable of a provider whose CLI takes a bare base URL (ANTHROPIC_BASE_URL,
+// GOOGLE_GEMINI_BASE_URL): set in a role's env_file, it names a gateway the proxy route targets instead of the provider.
+func isGatewayURLEnv(k string) bool {
+	for _, s := range providerCredSpecs {
+		if s.urlEnv == k && s.urlSuffix == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// gatewayURL is the env_file's base URL for spec when it is a plain http(s) URL with no query or fragment, else nil.
+// The egress allowlist still has to name its host.
+func gatewayURL(raw string, spec providerCredSpec) *url.URL {
+	if spec.urlSuffix != "" || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return nil
+	}
+	return u
+}
+
 func buildProxyRoutes(allow []string, llm, proxyURL string, secrets map[string]string) (map[string]egressRoute, map[string]string) {
 	allowSet := make(map[string]bool, len(allow))
 	for _, h := range allow {
@@ -562,13 +590,17 @@ func buildProxyRoutes(allow []string, llm, proxyURL string, secrets map[string]s
 	routes := map[string]egressRoute{}
 	roleEnv := map[string]string{}
 	addCred := func(spec providerCredSpec, val string) {
-		if !allowSet[spec.host] {
+		host, target, allowHTTP := spec.host, spec.target, spec.allowHTTP
+		if u := gatewayURL(secrets[spec.urlEnv], spec); u != nil { // a gateway in front of the provider (Entropos, LiteLLM)
+			host, target, allowHTTP = strings.ToLower(u.Hostname()), strings.TrimRight(u.String(), "/"), u.Scheme == "http"
+		}
+		if !allowSet[host] {
 			return
 		}
 		rt := routes[spec.route]
 		if rt.Target == "" {
-			rt.Target = spec.target
-			rt.AllowHTTP = spec.allowHTTP
+			rt.Target = target
+			rt.AllowHTTP = allowHTTP
 		}
 		if rt.Headers == nil {
 			rt.Headers = map[string]string{}

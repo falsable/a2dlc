@@ -56,10 +56,10 @@ func (f *engineIntentProbes) Tier0(_ context.Context, _ contract.EngineConfig, r
 }
 
 // TestEscalationProposalToIntentProbesRejectsFaultyCandidateInTier0 verifies the full feedback loop:
-// 1) Run N behavior_divergence escalation -> ProposeFromEscalations emits an executable Probe with Target & File.
-// 2) Placing that probe in intent.probes of Run N+1 (--mode lite) routes it into Stage 3 Tier 0 and rejects a faulty
-//    candidate deterministically before Stage 4, while recording /in/intent.json in the ledger.
-// 3) Stage 1 closeContract merges intent.probes into probes.json without overwriting S* probes or mutating contract.json.
+//  1. Run N behavior_divergence escalation -> ProposeFromEscalations emits an executable Probe with Target & File.
+//  2. Placing that probe in intent.probes of Run N+1 (--mode lite) routes it into Stage 3 Tier 0 and rejects a faulty
+//     candidate deterministically before Stage 4, while recording /in/intent.json in the ledger.
+//  3. Stage 1 closeContract merges intent.probes into probes.json without overwriting S* probes or mutating contract.json.
 func TestEscalationProposalToIntentProbesRejectsFaultyCandidateInTier0(t *testing.T) {
 	a, dir, _ := repoBuilder(t)
 

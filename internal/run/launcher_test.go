@@ -822,3 +822,28 @@ func TestEgressRejectsUnknownNetworkBeforeDocker(t *testing.T) {
 		t.Errorf("docker was called: %q", calls)
 	}
 }
+
+// A role's env_file can put a gateway (Entropos, LiteLLM) in front of Anthropic with ANTHROPIC_BASE_URL: the anthropic route
+// then targets it, plain HTTP included, with the key still injected by the proxy; a host off the allowlist gets no route.
+func TestProxyRouteTargetsTheEnvFileGateway(t *testing.T) {
+	secrets := map[string]string{"ANTHROPIC_AUTH_TOKEN": "ws-key", "ANTHROPIC_BASE_URL": "http://host.docker.internal:3000"}
+	routes, env := buildProxyRoutes([]string{"host.docker.internal"}, "claude", "http://p:3128", secrets)
+	rt := routes["anthropic"]
+	if rt.Target != "http://host.docker.internal:3000" || !rt.AllowHTTP || rt.Headers["Authorization"] != "Bearer ws-key" {
+		t.Fatalf("anthropic route = %+v", rt)
+	}
+	if env["ANTHROPIC_BASE_URL"] != "http://p:3128/r/anthropic" || env["A2DLC_EGRESS_CREDENTIAL_PROXY"] != "1" {
+		t.Fatalf("role env = %v", env)
+	}
+	routes, _ = buildProxyRoutes([]string{"api.anthropic.com"}, "claude", "http://p:3128", secrets)
+	if _, ok := routes["anthropic"]; ok {
+		t.Fatalf("a gateway off the allowlist got a route: %+v", routes)
+	}
+	routes, _ = buildProxyRoutes([]string{"api.anthropic.com"}, "claude", "http://p:3128", map[string]string{"ANTHROPIC_API_KEY": "k"})
+	if rt := routes["anthropic"]; rt.Target != "https://api.anthropic.com" || rt.AllowHTTP {
+		t.Fatalf("no gateway: anthropic route = %+v", rt)
+	}
+	if !isGatewayURLEnv("ANTHROPIC_BASE_URL") || isGatewayURLEnv("A2DLC_OPENROUTER_URL") {
+		t.Fatal("isGatewayURLEnv")
+	}
+}
