@@ -37,6 +37,9 @@ type Intent struct {
 	SLAs []SLA `json:"slas,omitempty"`
 	// ChangeKind is feature, bugfix or refactor, as declared by the person; "" is unknown.
 	ChangeKind string `json:"change_kind,omitempty"`
+	// Paradigm is free or state_machine (intent.schema.json#/properties/paradigm); "" means state_machine. Stage 3 passes
+	// it as the builder's payload.paradigm, over roles.<role>.paradigm.
+	Paradigm string `json:"paradigm,omitempty"`
 	// CriticalityTags raise the effective criticality one level, the same rule as CriticalPaths.
 	CriticalityTags []string `json:"criticality_tags,omitempty"`
 	// Capabilities restricts what the changed code may use (intent.schema.json#/properties/capabilities).

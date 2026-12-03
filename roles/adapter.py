@@ -216,10 +216,27 @@ def probe_syntax(req: dict) -> str:
     return PROBE_SYNTAX[language]
 
 
+# A prompt rule is either boundary (what the host bounds or verifies: always rendered) or method (how to solve the task).
+# Method text sits between <!--[method]--> and <!--[/method]-->, boundary rules start with <!--[boundary]-->, and untagged
+# text counts as boundary. The tags are stripped from every render; a method span is also dropped when the request's
+# payload.paradigm is "free" (intent.paradigm), so a later arm can drop the method lines alone.
+PARADIGM_FREE = "free"
+METHOD_SPAN = re.compile(r"<!--\[method\]-->.*?<!--\[/method\]-->", re.S)
+RULE_TAG = re.compile(r"<!--\[/?(?:boundary|method)\]-->")
+
+
+def render_rules(text: str, paradigm: object) -> str:
+    if paradigm == PARADIGM_FREE:
+        text = METHOD_SPAN.sub("", text)
+    return RULE_TAG.sub("", text)
+
+
 def instructions(req: dict) -> str:
-    """The role prompt plus, for a non-Python engine, the probe syntax override."""
+    """The role prompt (method rules dropped for paradigm free) plus, for a non-Python engine, the probe syntax override."""
     text = role_prompt(req["role"], req["stage"])
     extra = probe_syntax(req)
+    payload = req.get("payload")
+    text = render_rules(text, payload.get("paradigm") if isinstance(payload, dict) else None)
     return text + "\n\n" + extra if extra else text
 
 

@@ -11,6 +11,7 @@ import (
 
 var (
 	changeKinds     = map[string]bool{"feature": true, "bugfix": true, "refactor": true}
+	paradigms       = map[string]bool{"free": true, "state_machine": true}
 	criticalityTags = map[string]bool{"security": true, "billing": true, "auth": true, "concurrency": true}
 	slaOps          = map[string]bool{"<": true, "<=": true, ">": true, ">=": true}
 	sideEffectNames = map[string]bool{"network.http.outbound": true, "fs.write": true,
@@ -24,6 +25,9 @@ var (
 func (in Intent) checkV34() error {
 	if in.ChangeKind != "" && !changeKinds[in.ChangeKind] {
 		return fmt.Errorf("change_kind %q: feature, bugfix or refactor", in.ChangeKind)
+	}
+	if in.Paradigm != "" && !paradigms[in.Paradigm] {
+		return fmt.Errorf("paradigm %q: free or state_machine", in.Paradigm)
 	}
 	for _, t := range in.CriticalityTags {
 		if !criticalityTags[t] {

@@ -54,6 +54,7 @@
       }
     },
     "change_kind": { "enum": ["feature", "bugfix", "refactor"], "description": "Kind of change, declared by the person. Absent: unknown." },
+    "paradigm": { "enum": ["free", "state_machine"], "description": "Method guidance of the builder prompt. state_machine (the default when absent): the builder is asked to write the slice as an explicit state machine. free: the prompt keeps its boundary rules and drops the method ones. Prompt-enforced, not verified." },
     "criticality_tags": {
       "type": "array",
       "uniqueItems": true,

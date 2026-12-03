@@ -399,8 +399,12 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 			roundNotes = append(roundNotes, fmt.Sprintf("round %d got all that was left and was the last: half of it was under %.0f%% of max_cost_usd", round, roundFloor*100))
 		}
 		m.incIter()
+		paradigm := m.roles.Roles[role].Paradigm
+		if role == contract.RoleBuilderPrimary && m.intent != nil && m.intent.Paradigm != "" {
+			paradigm = m.intent.Paradigm
+		}
 		pl := contract.BuilderRequest{Intent: in.intent, Contract: in.contractJSON, Probes: in.probes, Round: round, MaxRounds: maxRounds, Tier0Feedback: feedback, Header: &header, Boundary: in.boundary,
-			EngineLanguage: in.engineLanguage, Paradigm: m.roles.Roles[role].Paradigm, Critical: in.critical}
+			EngineLanguage: in.engineLanguage, Paradigm: paradigm, Critical: in.critical}
 		roundStart := time.Now()
 		rctx := withRoundsLeft(ctx, lastRound-round+1)
 		invocation, err := m.invokeRole(rctx, role, cfg, "3", pl, work)

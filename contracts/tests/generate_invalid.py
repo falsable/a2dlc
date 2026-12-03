@@ -430,6 +430,7 @@ cases = {
     "intent__criticality-tag-unknown.json": (read("intent__v3-fields.json"), lambda x: x["criticality_tags"].append("payments")),
     "intent__max-tokens-zero.json": (read("intent__v3-fields.json"), lambda x: x["budget"].update(max_tokens=0)),
     "intent__change-kind-unknown.json": (read("intent__v3-fields.json"), lambda x: x.update(change_kind="hotfix")),
+    "intent__paradigm-unknown.json": (read("intent__paradigm-free.json"), lambda x: x.update(paradigm="functional")),
     "slice-contract__relaxation-free-text.json": (read("slice-contract__io-lemmas.json"), lambda x: x["pi_s"]["relaxations"].append("compare receipts without trace_id")),
     "slice-contract__io-missing-taxonomy.json": (read("slice-contract__io-lemmas.json"), lambda x: x["io_contract"].pop("error_taxonomy")),
     "slice-contract__lemma-missing-postcondition.json": (read("slice-contract__io-lemmas.json"), lambda x: x["functions"][0]["lemmas"][0].pop("postcondition")),
