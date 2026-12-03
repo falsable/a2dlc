@@ -76,9 +76,21 @@
         "boundary": { "$ref": "intent.schema.json#/$defs/boundary", "description": "CB-04: what the intent declares untouchable (forbidden_paths, do_not_refactor). Absent if the intent declares no boundary; the builder does not change it and, if it does, the stage escalates." },
         "engine_language": { "enum": ["python", "typescript"], "description": "Engine language of the repo. Absent means python." },
         "paradigm": { "type": "string", "minLength": 1, "description": "Programming paradigm the builder follows (roles.<role>.paradigm). Prompt-enforced, not verified." },
-        "critical": { "type": "boolean", "description": "True when the effective track of the router is critical (N=2): the builder prompt then asks for lemmas." }
+        "critical": { "type": "boolean", "description": "True when the effective track of the router is critical (N=2): the builder prompt then asks for lemmas." },
+        "budget": { "$ref": "#/$defs/builder_budget", "description": "What is left of the run's limits at this launch. Absent when the run has neither a cost cap nor an intent budget.deadline_unix." }
       },
       "required": ["intent", "contract", "probes", "round", "max_rounds", "tier0_feedback"],
+      "additionalProperties": false
+    },
+    "builder_budget": {
+      "description": "Block 3. The budget facts of one builder launch. The core writes them into the request.json whose hash the ledger records, from the same values it substitutes into the role's env.",
+      "type": "object",
+      "properties": {
+        "round_usd": { "type": "number", "minimum": 0, "description": "The {round_usd} of this launch: half of what is left under max_cost_usd while more rounds follow, all of it in the last. Present when the run has max_cost_usd." },
+        "remaining_usd": { "type": "number", "minimum": 0, "description": "The {remaining_usd} of this launch: what is left under max_cost_usd. Present when the run has max_cost_usd." },
+        "seconds_left": { "type": "integer", "minimum": 0, "description": "Seconds from the launch to the intent's budget.deadline_unix, 0 once it has passed. Present when the intent declares it." }
+      },
+      "minProperties": 1,
       "additionalProperties": false
     },
     "builder_header": {

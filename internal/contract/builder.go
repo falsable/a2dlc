@@ -56,6 +56,18 @@ type BuilderRequest struct {
 	Paradigm       string `json:"paradigm,omitempty"`
 	// Critical is the router's effective track being critical (N=2): the builder prompt then asks for lemmas. Nil when absent.
 	Critical *bool `json:"critical,omitempty"`
+	// Budget is what is left of the run's limits at this launch, the values the core also puts in the role's env. Absent
+	// when the run has neither a cost cap nor a deadline.
+	Budget *BuilderBudget `json:"budget,omitempty"`
+}
+
+// BuilderBudget is request.budget (builder_budget in role-payloads.schema.json). RoundUSD and RemainingUSD are the
+// {round_usd} and {remaining_usd} of this launch and exist when the run has max_cost_usd; SecondsLeft exists when the
+// intent declares budget.deadline_unix.
+type BuilderBudget struct {
+	RoundUSD     *float64 `json:"round_usd,omitempty"`
+	RemainingUSD *float64 `json:"remaining_usd,omitempty"`
+	SecondsLeft  *int64   `json:"seconds_left,omitempty"`
 }
 
 // BuilderHeader is request.header (builder_header in role-payloads.schema.json): the @a2dlc header values

@@ -107,6 +107,9 @@ type IntentBudget struct {
 	MaxInnerIterations        int      `json:"max_inner_iterations"`
 	MaxTier1AdversarialRounds int      `json:"max_tier1_adversarial_rounds"`
 	MaxMutants                *int     `json:"max_mutants"`
+	// DeadlineUnix is the Unix second by which the run should be over; the core tells the builder the seconds left at
+	// each launch (BuilderBudget.SecondsLeft). It stops nothing. Nil means no deadline.
+	DeadlineUnix *int64 `json:"deadline_unix,omitempty"`
 }
 
 var sliceRe = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,99}$`)
@@ -137,6 +140,8 @@ func (in Intent) Validate() error {
 		return in.checkV34()
 	case in.Budget.MaxMutants != nil && *in.Budget.MaxMutants < 1:
 		return fmt.Errorf("budget.max_mutants %d: minimum 1, or null", *in.Budget.MaxMutants)
+	case in.Budget.DeadlineUnix != nil && *in.Budget.DeadlineUnix < 1:
+		return fmt.Errorf("budget.deadline_unix %d: minimum 1", *in.Budget.DeadlineUnix)
 	}
 	for _, l := range []struct {
 		field string

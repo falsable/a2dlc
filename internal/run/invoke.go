@@ -126,15 +126,25 @@ func (m *Machine) invokeWith(ctx context.Context, role string, r contract.Role, 
 				return invocation, err
 			}
 		}
+		// the shares are read once: the builder's request.json (hashed in the ledger) and the env carry the same values
+		shares := m.shares(ctx)
+		reqPayload := pl
+		if br, ok := payload.(contract.BuilderRequest); ok {
+			if br.Budget = m.builderBudget(shares, m.now()); br.Budget != nil {
+				if reqPayload, err = json.Marshal(br); err != nil {
+					return invocation, err
+				}
+			}
+		}
 		req := contract.RoleRequest{SchemaVersion: 1, RunID: m.state.RunID, SliceID: m.state.SliceID, Mode: m.state.Mode,
-			Role: role, Stage: stage, Attempt: intent, Inputs: inputs, Workdir: wd, Payload: pl}
+			Role: role, Stage: stage, Attempt: intent, Inputs: inputs, Workdir: wd, Payload: reqPayload}
 		rb, _ := json.MarshalIndent(req, "", " ")
 		// request.json is written after hashing the rest, and is added to the list with its own hash
 		if err := os.WriteFile(filepath.Join(in, "request.json"), append(rb, '\n'), 0o644); err != nil {
 			return invocation, err
 		}
 		req.Inputs = append([]contract.HashedFile{{Path: "/in/request.json", SHA256: hashBytes(append(rb, '\n'))}}, inputs...)
-		launched, err := m.withRemainingCtx(ctx, role, r)
+		launched, err := withShares(role, r, shares)
 		if err != nil {
 			return invocation, err
 		}

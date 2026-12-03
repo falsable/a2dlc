@@ -26,7 +26,8 @@
         "max_inner_iterations": { "type": "integer", "minimum": 1, "description": "Cap on the Tier 0 loop (Stage 3). --max-inner takes precedence over this." },
         "max_tier1_adversarial_rounds": { "type": "integer", "minimum": 1, "description": "Saboteur rounds in Stages 4 and 5. --max-rounds takes precedence over this." },
         "max_mutants": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }], "description": "Cap on mutants of Stage 5; takes precedence over config.mutation.max_mutants. null = config.mutation.max_mutants, or 30 if that is not set either." },
-        "max_tokens": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }], "description": "Cap on the tokens the roles of the run may spend. null: no cap." }
+        "max_tokens": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }], "description": "Cap on the tokens the roles of the run may spend. null: no cap." },
+        "deadline_unix": { "type": "integer", "minimum": 1, "description": "Optional. Unix second by which the run should be over. The core tells the Stage 3 builders the seconds left at each launch (payload.budget.seconds_left, never below 0); it stops nothing. Absent: no deadline." }
       },
       "required": ["max_cost_usd", "max_inner_iterations", "max_tier1_adversarial_rounds", "max_mutants"],
       "additionalProperties": false

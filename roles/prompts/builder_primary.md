@@ -8,6 +8,9 @@ exact state of `/work`, and the result comes back to you as feedback in the next
 
 - `/in/request.json`: the request. `payload` has the shape below. `round` is this turn, `max_rounds` the limit
   (`max_inner_iterations`); when the limit is reached without a clean Tier 0 the slice is escalated to a person.
+- <!--[boundary]-->`payload.budget`, when present, states the run's budget at this launch: `round_usd` (this round's share of the USD
+  left), `remaining_usd` (the USD left under the run's cost cap) and, if the intent declares a deadline, `seconds_left`
+  (seconds from this launch to it).
 - `/in/intent.json` (if present): what the change must do, in natural language. In lite mode it is the only
   specification there is.
 - `/in/contract.json` (if present): the locked contract `S*`. It wins over the intent when they disagree.

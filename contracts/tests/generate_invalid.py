@@ -370,6 +370,10 @@ cases = {
     "intent__boundary-allowed-empty-glob.json": (read("intent__boundary-allowed-paths.json"), lambda x: x["boundary"].update(allowed_paths=[""])),
     # forbidden_side_effects is a declared key of boundary (intent.schema.json): this one is invalid by its enum value "red"
     "intent__boundary-extra-field.json": (read("intent__boundary.json"), lambda x: x["boundary"].update(forbidden_side_effects=["red"])),
+    "intent__budget-deadline-zero.json": (read("intent__budget-deadline.json"), lambda x: x["budget"].update(deadline_unix=0)),
+    "role-request__builder-budget-empty.json": (read("role-request__builder-budget.json"), lambda x: x["payload"].update(budget={})),
+    "role-request__builder-budget-negative.json": (read("role-request__builder-budget.json"), lambda x: x["payload"]["budget"].update(round_usd=-0.5)),
+    "role-request__builder-budget-seconds-fraction.json": (read("role-request__builder-budget.json"), lambda x: x["payload"]["budget"].update(seconds_left=1.5)),
     "role-request__builder-boundary-empty.json": (read("role-request__builder-boundary.json"), lambda x: x["payload"]["boundary"].update(do_not_refactor=[])),
     # a boundary escalation without a message does not say which line crossed it; without "::" it does not match a target_id
     "escalation__cb04-missing-message.json": (read("escalation__cb04.json"), lambda x: x["items"][0]["evidence"].pop("message")),

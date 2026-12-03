@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/falsable/a2dlc/internal/contract"
 )
@@ -198,13 +200,60 @@ func roundsLeftFrom(ctx context.Context, fallback int) int {
 	return fallback
 }
 
+// launchShares is what a launch gets under max_cost_usd, read once so the env and the builder's request.json carry the same
+// values even while another builder spends in parallel. capped is false when the run has no max_cost_usd.
+type launchShares struct {
+	capped       bool
+	left, round  float64
+	limit, spent float64
+}
+
+// shares reads the run's budget for a launch: left is what is left under max_cost_usd, round its half while more rounds follow.
+func (m *Machine) shares(ctx context.Context) launchShares {
+	m.mu.Lock()
+	b := m.state.Budget
+	rl := roundsLeftFrom(ctx, m.roundsLeft)
+	m.mu.Unlock()
+	if b.MaxCostUSD == nil {
+		return launchShares{}
+	}
+	s := launchShares{capped: true, limit: *b.MaxCostUSD, spent: b.SpentUSD, left: *b.MaxCostUSD - b.SpentUSD}
+	s.round = s.left
+	if rl > 1 {
+		s.round = s.left / 2
+	}
+	return s
+}
+
+// usd4 is a USD amount as the env carries it: four decimals.
+func usd4(v float64) string { return strconv.FormatFloat(v, 'f', 4, 64) }
+
+// builderBudget is request.budget of a builder launch: the shares as the env spells them (four decimals) and, when the
+// intent declares budget.deadline_unix, the seconds left at now. Nil when neither exists.
+func (m *Machine) builderBudget(s launchShares, now time.Time) *contract.BuilderBudget {
+	var b contract.BuilderBudget
+	if s.capped {
+		round, _ := strconv.ParseFloat(usd4(s.round), 64)
+		left, _ := strconv.ParseFloat(usd4(math.Max(s.left, 0)), 64)
+		b.RoundUSD, b.RemainingUSD = &round, &left
+	}
+	if m.intent != nil && m.intent.Budget != nil && m.intent.Budget.DeadlineUnix != nil {
+		secs := max(*m.intent.Budget.DeadlineUnix-now.Unix(), 0)
+		b.SecondsLeft = &secs
+	}
+	if b == (contract.BuilderBudget{}) {
+		return nil
+	}
+	return &b
+}
+
 // withRemaining returns r with RemainingUSD and RoundUSD replaced in its env values. A role that uses either needs a cost cap
 // in the run and something left under it.
 func (m *Machine) withRemaining(role string, r contract.Role) (contract.Role, error) {
-	return m.withRemainingCtx(context.Background(), role, r)
+	return withShares(role, r, m.shares(context.Background()))
 }
 
-func (m *Machine) withRemainingCtx(ctx context.Context, role string, r contract.Role) (contract.Role, error) {
+func withShares(role string, r contract.Role, s launchShares) (contract.Role, error) {
 	uses := false
 	for _, v := range r.Env {
 		uses = uses || strings.Contains(v, RemainingUSD) || strings.Contains(v, RoundUSD)
@@ -212,25 +261,16 @@ func (m *Machine) withRemainingCtx(ctx context.Context, role string, r contract.
 	if !uses {
 		return r, nil
 	}
-	m.mu.Lock()
-	b := m.state.Budget
-	rl := roundsLeftFrom(ctx, m.roundsLeft)
-	m.mu.Unlock()
-	if b.MaxCostUSD == nil {
+	if !s.capped {
 		return r, fmt.Errorf("roles.%s.env uses %s or %s and the run has no max_cost_usd", role, RemainingUSD, RoundUSD)
 	}
-	left := *b.MaxCostUSD - b.SpentUSD
-	if left < 0.0001 {
-		return r, fmt.Errorf("roles.%s: %.4f USD spent of max_cost_usd %.4f, nothing left for another launch", role, b.SpentUSD, *b.MaxCostUSD)
-	}
-	round := left
-	if rl > 1 {
-		round = left / 2
+	if s.left < 0.0001 {
+		return r, fmt.Errorf("roles.%s: %.4f USD spent of max_cost_usd %.4f, nothing left for another launch", role, s.spent, s.limit)
 	}
 	env := make(map[string]string, len(r.Env))
 	for k, v := range r.Env {
-		v = strings.ReplaceAll(v, RemainingUSD, strconv.FormatFloat(left, 'f', 4, 64))
-		env[k] = strings.ReplaceAll(v, RoundUSD, strconv.FormatFloat(round, 'f', 4, 64))
+		v = strings.ReplaceAll(v, RemainingUSD, usd4(s.left))
+		env[k] = strings.ReplaceAll(v, RoundUSD, usd4(s.round))
 	}
 	r.Env = env
 	return r, nil
