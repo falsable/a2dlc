@@ -21,7 +21,8 @@
 # plan's "high or critical". pip-audit and govulncheck do not expose a severity in their output, so they fail on any
 # finding: stricter than the plan on purpose, a deviation to record in the README (open).
 #
-# Toolchain: setup-go resolves the newest Go 1.25.x patch at run time, which carries the stdlib fixes that govulncheck
+# Toolchain: setup-go resolves the newest Go 1.26.x patch at run time (1.25 gets no fix for GO-2026-6603..6859 in net/http),
+# which carries the stdlib fixes that govulncheck
 # reported on Go 1.23.12 (GO-2026-4869, GO-2026-4602, GO-2025-4014). go.mod still says `go 1.23` (needs change).
 #
 # Action pins: each action is pinned to the commit of its tag (the tag is in the comment).
@@ -38,7 +39,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25'
+          go-version: '1.26'
           cache: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
