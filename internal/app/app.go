@@ -1150,6 +1150,15 @@ func (a App) Hook(ctx context.Context, agent string, stdin io.Reader, stdout, st
 	}
 	var in map[string]any
 	_ = json.NewDecoder(stdin).Decode(&in)
+	// Freehand (microsoft/FreeHand, src/freehand/hooks.py) sends {"event":"pre_bash","command":...} and blocks the command
+	// on a non-zero exit, returning stderr to the model: the same contract as Claude's PreToolUse on Bash, so it takes the
+	// same checks. Its other events are observational.
+	if agent == "freehand" {
+		if ev, _ := in["event"].(string); ev != "pre_bash" {
+			return 0
+		}
+		in["tool_name"], in["tool_input"] = "Bash", map[string]any{"command": in["command"]}
+	}
 	tool, _ := in["tool_name"].(string)
 	if tool == "" {
 		tool, _ = in["tool"].(string)

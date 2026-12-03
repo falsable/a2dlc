@@ -96,7 +96,7 @@ An agent that drives `a2dlc` branches on the exit code, so the codes are part of
 | `journal` | 64 | Bad usage. |
 | `hook` | 0 | Allowed, or informed in the hook's JSON answer (a Stop that blocks does so in that answer, not in the code). |
 | `hook` | 2 | PreToolUse blocked the tool call: it edits a protected path without a signed approval, or it is git push --no-verify. |
-| `hook` | 64 | Bad usage: the agent is not claude or gemini. |
+| `hook` | 64 | Bad usage: the agent is not claude, gemini or freehand. |
 | `install` | 0 | Installed. |
 | `install` | 1 | Not installed. |
 | `install` | 64 | Bad usage: unknown flag. |

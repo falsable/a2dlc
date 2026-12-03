@@ -105,9 +105,16 @@ Plus test gates: *no-op test* detection (passes on the base tree), coverage prec
 |---|---|---|
 | **Claude Code** | `a2dlc install --agent claude` | `.a2dlc/config.json`, `pre-push`, `.claude/settings.json` (`PreToolUse` + `Stop`) |
 | **Gemini CLI / Antigravity** | `a2dlc install --agent gemini` | same + `.gemini/settings.json` (`PreToolUse` + `AfterAgent`) |
+| **Freehand** | `~/.freehand/config.json` (below) | `a2dlc hook freehand` as a `pre_bash` hook: the Golden Rules of the `PreToolUse` guard on shell commands |
 | **Codex / Cursor / Copilot** | `a2dlc install` + [`SKILL.md`](skills/a2dlc/SKILL.md) | `pre-push`; the agent runs `a2dlc check` per the skill |
 | **Any MCP client** | `"a2dlc": { "command": "a2dlc", "args": ["mcp"] }` | `a2dlc_status`, `a2dlc_check`, `a2dlc_verify`, `a2dlc_verify_run`, `a2dlc_run`, `a2dlc_plan_run`, `a2dlc_approve_pending`, `a2dlc_answer`, `a2dlc_format_report` |
 | **Skill registries** | `npx skills add falsable/a2dlc` · `agy plugin install https://github.com/falsable/a2dlc` | bundled `SKILL.md` |
+
+Freehand ([microsoft/FreeHand](https://github.com/microsoft/FreeHand)) takes hooks only from the person's `~/.freehand/config.json`, never from a repository. Add `a2dlc hook freehand` as a `pre_bash` hook; it reads the event JSON from stdin, exits 2 with the reason on stderr to block `git push --no-verify` and shell writes to `.a2dlc/verdict.json`, `.a2dlc/verdict.sig` or the pre-push hooks (the same checks as Claude's `PreToolUse` on Bash), exits 0 otherwise, and allows everything in a repo without a2dlc config:
+
+```json
+{"hooks": {"pre_bash": [{"command": "a2dlc hook freehand", "timeout_s": 10}]}}
+```
 
 Or paste this to your agent:
 

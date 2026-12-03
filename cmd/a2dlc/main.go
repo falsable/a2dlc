@@ -93,7 +93,7 @@ const usage = `usage: a2dlc <command>
           what waits on a person, behavior changes with their waiver and signer, open findings, and the sha256 of every file
           it read. Rendered from the repo's own files with a fixed template and no model; it reads only and verifies no
           signature. 0 written, 2 a source unreadable or out of contract, 64 bad usage
-  hook    <claude|gemini>          adapter for the agent's end-of-turn hook
+  hook    <claude|gemini|freehand> adapter for the agent's end-of-turn hook (freehand: its pre_bash event)
   install [--agent claude] [--agent gemini] [--no-derive-image] [--dev-deps]   config, .gitignore, pre-push and agent hooks;
           a Python repo with requirements*.txt or pyproject dependencies gets an engine image derived from them (needs the network once)
   doctor  [--json]                 health check of this repo's setup: pre-push hook binary, config version, engines declared vs
@@ -464,7 +464,7 @@ func run(args []string) int {
 	case "journal":
 		return journalCommand(a, args[1:], os.Stdout, os.Stderr)
 	case "hook":
-		if len(args) < 2 || (args[1] != "claude" && args[1] != "gemini") {
+		if len(args) < 2 || (args[1] != "claude" && args[1] != "gemini" && args[1] != "freehand") {
 			fmt.Fprintln(os.Stderr, usage)
 			return 64
 		}
