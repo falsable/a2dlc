@@ -14,6 +14,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"github.com/falsable/a2dlc/internal/dockerlabel"
 	"io"
 	"io/fs"
 	"os"
@@ -70,7 +71,7 @@ func (c container) run(ctx context.Context, out io.Writer) error {
 	}
 	if !c.copyIn {
 		name := containerName()
-		args := append([]string{"run", "--rm", "--name", name}, c.flags...)
+		args := append(append([]string{"run", "--rm", "--name", name}, dockerlabel.Args()...), c.flags...)
 		for _, t := range c.trees {
 			v := t.dir + ":" + t.at
 			if c.ro {
@@ -93,7 +94,7 @@ func (c container) run(ctx context.Context, out io.Writer) error {
 	var idOut, errOut bytes.Buffer
 	// --rm as well as the deferred rm: if a2dlc itself is killed after start, the container still goes when it exits.
 	// Killed between create and start, neither runs: the label lets a later a2dlc remove it (sweepOrphans).
-	create := exec.CommandContext(ctx, c.bin, append(append(append([]string{"create", "--rm", "--label", copyInLabel}, c.flags...), c.image), c.cmd...)...)
+	create := exec.CommandContext(ctx, c.bin, append(append(append(append([]string{"create", "--rm", "--label", copyInLabel}, dockerlabel.Args()...), c.flags...), c.image), c.cmd...)...)
 	create.Stdout, create.Stderr = &idOut, &errOut
 	if err := create.Run(); err != nil {
 		return fmt.Errorf("docker create %s: %v: %s", c.image, err, tail(errOut.String()))

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/falsable/a2dlc/internal/dockerlabel"
 	"net/url"
 	"os"
 	"os/exec"
@@ -143,13 +144,13 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 	if provider {
 		network = name + "-net"
 	}
-	args := []string{"run", "--rm", "--name", name, "--network", network,
+	args := append(append([]string{"run", "--rm", "--name", name}, dockerlabel.Args()...), "--network", network,
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256",
 		"--memory", mem, "--cpus", fmt.Sprint(cpus),
-		"-v", s.InDir + ":/in:ro", "-v", s.OutDir + ":/out", "-w", "/out",
+		"-v", s.InDir+":/in:ro", "-v", s.OutDir+":/out", "-w", "/out",
 		"-e", "HOME=/tmp/home", "-e", "A2DLC_REQUEST=/in/request.json", "-e", "A2DLC_RESPONSE=/out/response.json",
-		"-e", "A2DLC_ROLE=" + s.Role, "-e", "A2DLC_STAGE=" + s.Stage,
-		"-e", "A2DLC_TIMEOUT_S=" + fmt.Sprint(int(limit/time.Second))}
+		"-e", "A2DLC_ROLE="+s.Role, "-e", "A2DLC_STAGE="+s.Stage,
+		"-e", "A2DLC_TIMEOUT_S="+fmt.Sprint(int(limit/time.Second)))
 	if runtime.GOOS != "windows" && os.Getuid() != 0 {
 		args = append(args, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
 	}
@@ -360,20 +361,20 @@ func runWithEgress(ctx context.Context, bin, name string, allow []string, proxyE
 	_ = dockerCmd(setup, bin, "rm", "-f", proxy)
 	_ = dockerCmd(setup, bin, "network", "rm", netName)
 	_ = dockerCmd(setup, bin, "network", "rm", outName)
-	if err := dockerCmd(setup, bin, "network", "create", "--internal", netName); err != nil {
+	if err := dockerCmd(setup, bin, append(append([]string{"network", "create"}, dockerlabel.Args()...), "--internal", netName)...); err != nil {
 		return out, fmt.Errorf("egress network: %w", err)
 	}
 	created = append(created, netName)
-	if err := dockerCmd(setup, bin, "network", "create", outName); err != nil {
+	if err := dockerCmd(setup, bin, append(append([]string{"network", "create"}, dockerlabel.Args()...), outName)...); err != nil {
 		return out, fmt.Errorf("egress network: %w", err)
 	}
 	created = append(created, outName)
 	proxyTried = true
 	// Connect the proxy to the outbound network first so Docker installs a default gateway (0.0.0.0/0);
 	// attaching the --internal network first suppresses the default route on Docker 27+ (Kiri).
-	proxyArgs := []string{"run", "-d", "--name", proxy, "--network", outName, "--read-only",
+	proxyArgs := append(append([]string{"run", "-d", "--name", proxy}, dockerlabel.Args()...), "--network", outName, "--read-only",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m",
-		"-e", "A2DLC_EGRESS_ALLOW=" + strings.Join(allow, ",")}
+		"-e", "A2DLC_EGRESS_ALLOW="+strings.Join(allow, ","))
 	if slices.Contains(allow, "host.docker.internal") {
 		proxyArgs = append(proxyArgs, "--add-host", "host.docker.internal:host-gateway")
 	}
@@ -733,11 +734,11 @@ func (p *RunEgressPool) ensure(ctx context.Context, bin, seedName string, allow 
 	cleanupOnErr := func() {
 		_ = teardownEgress(bin, proxy, proxyTried, created)
 	}
-	if err := dockerCmd(setup, bin, "network", "create", "--internal", netName); err != nil {
+	if err := dockerCmd(setup, bin, append(append([]string{"network", "create"}, dockerlabel.Args()...), "--internal", netName)...); err != nil {
 		return sharedEgress{}, fmt.Errorf("egress network: %w", err)
 	}
 	created = append(created, netName)
-	if err := dockerCmd(setup, bin, "network", "create", upName); err != nil {
+	if err := dockerCmd(setup, bin, append(append([]string{"network", "create"}, dockerlabel.Args()...), upName)...); err != nil {
 		cleanupOnErr()
 		return sharedEgress{}, fmt.Errorf("egress network: %w", err)
 	}
@@ -745,9 +746,9 @@ func (p *RunEgressPool) ensure(ctx context.Context, bin, seedName string, allow 
 	proxyTried = true
 	// Connect the proxy to the outbound network first so Docker installs a default gateway (0.0.0.0/0);
 	// attaching the --internal network first suppresses the default route on Docker 27+ (Kiri).
-	proxyArgs := []string{"run", "-d", "--name", proxy, "--network", upName, "--read-only",
+	proxyArgs := append(append([]string{"run", "-d", "--name", proxy}, dockerlabel.Args()...), "--network", upName, "--read-only",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m",
-		"-e", "A2DLC_EGRESS_ALLOW=" + strings.Join(allow, ",")}
+		"-e", "A2DLC_EGRESS_ALLOW="+strings.Join(allow, ","))
 	if slices.Contains(allow, "host.docker.internal") {
 		proxyArgs = append(proxyArgs, "--add-host", "host.docker.internal:host-gateway")
 	}
