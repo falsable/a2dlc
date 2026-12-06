@@ -847,3 +847,26 @@ func TestProxyRouteTargetsTheEnvFileGateway(t *testing.T) {
 		t.Fatal("isGatewayURLEnv")
 	}
 }
+
+// A2DLC_LABELS puts the caller's labels on every container and network a run creates, so an orchestrator can find what a
+// killed run left behind.
+func TestCallerLabelsReachEveryContainerAndNetwork(t *testing.T) {
+	t.Setenv("A2DLC_LABELS", "factory.out=ab12,factory.pid=4242")
+	bin, logPath := dockerLog(t, "")
+	r := contract.Role{Family: "x", Image: "i", Argv: []string{"a"}, Network: "provider", EgressAllow: []string{"openrouter.ai"}}
+	if _, err := launch(t, bin, r, LaunchSpec{Name: "a2dlc-run-1-001-1"}); err != nil {
+		t.Fatal(err)
+	}
+	created := 0
+	for _, c := range dockerCalls(t, logPath) {
+		if strings.HasPrefix(c, "run ") || strings.HasPrefix(c, "network create ") {
+			created++
+			if !strings.Contains(c, "--label factory.out=ab12 --label factory.pid=4242") {
+				t.Errorf("no caller labels: %q", c)
+			}
+		}
+	}
+	if created != 4 {
+		t.Fatalf("want 2 networks, the proxy and the role, got %d creations", created)
+	}
+}
