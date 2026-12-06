@@ -218,7 +218,16 @@ function arbOf(t: ts.Type, ch: ts.TypeChecker, literals: ReturnType<typeof harve
     const name = t.getSymbol()?.getName();
     if (name === 'Date') return fc.date();
     if (t.getCallSignatures().length) throw new NoDerivable(`function parameter: ${ch.typeToString(t)}`);
-    if (name && ['Map', 'Set', 'Promise', 'RegExp', 'WeakMap'].includes(name)) throw new NoDerivable(`type not derivable: ${name}`);
+    if (name === 'Map' || name === 'ReadonlyMap') {
+      const args = ch.getTypeArguments(t as ts.TypeReference);
+      if (args.length === 2) {
+        const kArb = arbOf(args[0], ch, literals, depth + 1, typed);
+        const vArb = arbOf(args[1], ch, literals, depth + 1, typed);
+        return fc.array(fc.tuple(kArb, vArb), { maxLength: 4 }).map((entries) => new Map(entries));
+      }
+      throw new NoDerivable(`type not derivable: ${name}`);
+    }
+    if (name && ['Set', 'Promise', 'RegExp', 'WeakMap'].includes(name)) throw new NoDerivable(`type not derivable: ${name}`);
     const idx = ch.getIndexInfoOfType(t, ts.IndexKind.String);
     const props = ch.getPropertiesOfType(t);
     if (idx && props.length === 0) {
@@ -452,7 +461,7 @@ const drive = async (fn: (...a: unknown[]) => unknown, a: unknown[]): Promise<Re
     return { lanza: `${(e as Error)?.constructor?.name}: ${(e as Error)?.message}` };
   }
 };
-const text = (v: unknown) => (JSON.stringify(v, (_k, x) => (x === undefined ? '<undefined>' : typeof x === 'bigint' ? `${x}n` : x)) ?? 'undefined').slice(0, 300);
+const text = (v: unknown) => (JSON.stringify(v, (_k, x) => (x === undefined ? '<undefined>' : typeof x === 'bigint' ? `${x}n` : x instanceof Map ? { __map: [...x.entries()] } : x)) ?? 'undefined').slice(0, 300);
 
 function stripUndefinedKeys(v: unknown, seen = new Map<object, unknown>()): unknown {
   if (v === null || typeof v !== 'object') return v;
