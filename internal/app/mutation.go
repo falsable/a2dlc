@@ -146,7 +146,14 @@ type OverlayFile struct {
 type TestsRun struct {
 	States map[string]string
 	Reason string
+	// NoLoad says the test command itself failed and left no JUnit: the suite did not load (an import the overlay broke).
+	// It is never set for a runner failure, a timeout, or an exit the container runtime or a signal gives.
+	NoLoad bool
 }
+
+// commandFailed says an exit code is the test command's own failure: 125 and above are the container runtime's (125),
+// the shell's "cannot run" (126, 127), a signal (128+n, 137 for an out-of-memory kill) or a host launcher that crashed.
+func commandFailed(exit int) bool { return exit > 0 && exit < 125 }
 
 // WarmTestsHandle holds a pre-synced warm base volume for repeated Stage 5 test runs (one handle per mutation round).
 type WarmTestsHandle struct{ warm *warmTree }
@@ -199,6 +206,7 @@ func (a App) RunTestsWarm(ctx context.Context, h *WarmTestsHandle, treeish strin
 	c, err := a.run(ctx, gateInput{cfg: *cfg.Tests, tree: treeish, warm: warm}, cfg.Tests.Command, treeish, overlaid, nil, env)
 	if err == nil {
 		err = c.readable()
+		out.NoLoad = !c.junit && commandFailed(c.exit)
 	}
 	switch {
 	case err != nil:

@@ -28,7 +28,7 @@
           "operator": { "$ref": "engine-mutate-response.schema.json#/$defs/operator" },
           "description": { "type": "string", "minLength": 1 },
           "status": {
-            "description": "killed: a test green in the clean run turned red. survived: all stay green. inconclusive: the run could not be judged (no JUnit, no testcases, red without an identifiable test, timeout); it does not enter kill_rate. not_run: not run (max_mutants cap, interrupted run).",
+            "description": "killed: a test green in the clean run turned red, or the test command itself failed without leaving JUnit (the suite did not load with the mutant; killed_by lists the tests green in the clean run, reason says so). survived: all stay green. inconclusive: the run could not be judged (no testcases, red without an identifiable test, timeout, no JUnit from a run the container runtime or a signal ended); it does not enter kill_rate. not_run: not run (max_mutants cap, interrupted run).",
             "enum": ["killed", "survived", "inconclusive", "not_run"]
           },
           "killed_by": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
