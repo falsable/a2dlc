@@ -964,6 +964,154 @@ def read_claude(stdout: str, stderr: str, code: int) -> tuple[str, dict | None, 
     return str(doc["result"]), cost, model
 
 
+# Shell verification flags (a2dlc-aiz): inspect stream-json Bash/PowerShell calls for backgrounded, interrupted,
+# timed-out, compound, or narrowed test commands. Reported in response.json as shell_flags (omitted when empty).
+SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+TEST_CMD_RE = re.compile(
+    r"(?:^|[\s;&|])(?:(?:python3?|py)\s+-m\s+(?:pytest|unittest)|pytest|vitest|jest|mocha|phpunit|"
+    r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|go\s+test|cargo\s+test|node\s+--test)(?:\s|$|[;|&])"
+)
+# Standalone & (background), not && and not fd redirections like 2>&1 or &>.
+BG_AMP_RE = re.compile(r"(?<![&>])&(?![&>])")
+NARROW_TEST_FLAG_RE = re.compile(r"(?:^|\s)(--passWithNoTests|--exclude|--skip|-k|-t|-run)(?:=|\s|$)")
+
+
+def _compound_reason(cmd: str) -> str | None:
+    if "\n" in cmd or "\r" in cmd:
+        return "newline"
+    if "||" in cmd:
+        return "or-chain (||)"
+    if "|" in cmd:
+        return "pipe (|)"
+    if ";" in cmd:
+        return "semicolon (;)"
+    if "$(" in cmd or "`" in cmd:
+        return "command substitution"
+    if BG_AMP_RE.search(cmd):
+        return "background (&)"
+    return None
+
+
+def _result_text(block: dict) -> str:
+    content = block.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(x.get("text", "")) for x in content if isinstance(x, dict))
+    return ""
+
+
+def inspect_claude_stream(events: list[dict]) -> list[dict]:
+    """Return shell_flags from a claude stream-json event list (a2dlc-aiz). Empty list for plain runs."""
+    calls: list[dict] = []
+    by_id: dict[str, dict] = {}
+    completed_bg_ids: set[str] = set()
+    completed_any_bg = False
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        ev_type = ev.get("type")
+        if ev_type == "assistant":
+            content = (ev.get("message") or {}).get("content")
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                name = block.get("name")
+                inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                if name in ("TaskOutput", "BashOutput"):
+                    tid = inp.get("task_id") or inp.get("bash_id")
+                    if isinstance(tid, str) and tid:
+                        completed_bg_ids.add(tid)
+                if name not in SHELL_TOOLS:
+                    continue
+                cmd = str(inp.get("command") or "").strip()
+                if not cmd:
+                    continue
+                rec = {
+                    "id": str(block.get("id") or ""),
+                    "command": cmd,
+                    "run_in_background": bool(inp.get("run_in_background")),
+                    "bg_id": None,
+                    "interrupted": False,
+                    "timed_out": False,
+                    "timeout_ms": None,
+                }
+                calls.append(rec)
+                if rec["id"]:
+                    by_id[rec["id"]] = rec
+        elif ev_type == "user":
+            tur = ev.get("tool_use_result") if isinstance(ev.get("tool_use_result"), dict) else {}
+            content = (ev.get("message") or {}).get("content")
+            if isinstance(content, str) and "<task-notification>" in content and "completed" in content.lower():
+                completed_any_bg = True
+                for m in re.findall(r"<task-id>([^<]+)</task-id>", content):
+                    completed_bg_ids.add(m.strip())
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text":
+                    txt = str(block.get("text") or "")
+                    if "<task-notification>" in txt and "completed" in txt.lower():
+                        completed_any_bg = True
+                        for m in re.findall(r"<task-id>([^<]+)</task-id>", txt):
+                            completed_bg_ids.add(m.strip())
+                    continue
+                if block.get("type") != "tool_result":
+                    continue
+                rec = by_id.get(str(block.get("tool_use_id") or ""))
+                if not rec:
+                    continue
+                txt = _result_text(block)
+                low = txt.lower()
+                bg_id = tur.get("backgroundTaskId") or block.get("backgroundTaskId")
+                if isinstance(bg_id, str) and bg_id:
+                    rec["bg_id"] = bg_id
+                if tur.get("interrupted") or block.get("interrupted") or (block.get("is_error") and "interrupted" in low):
+                    rec["interrupted"] = True
+                t_ms = tur.get("timedOutAfterMs") or block.get("timedOutAfterMs")
+                if t_ms is not None or (block.get("is_error") and ("timed out" in low or "timeout" in low)):
+                    rec["timed_out"] = True
+                    rec["timeout_ms"] = t_ms
+        elif ev_type == "system" and ev.get("subtype") in ("task_notification", "task_completed"):
+            tid = ev.get("task_id") or ev.get("backgroundTaskId")
+            if isinstance(tid, str) and tid:
+                completed_bg_ids.add(tid)
+            elif ev.get("status") == "completed":
+                completed_any_bg = True
+
+    flags: list[dict] = []
+    for rec in calls:
+        cmd = rec["command"][:300]
+        bg_amp = bool(BG_AMP_RE.search(rec["command"]))
+        is_bg = rec["run_in_background"] or rec["bg_id"] is not None or bg_amp
+        if is_bg:
+            detail = "run_in_background=true" if rec["run_in_background"] else (
+                f"backgroundTaskId={rec['bg_id']}" if rec["bg_id"] else "background (&)"
+            )
+            flags.append({"kind": "backgrounded", "command": cmd, "detail": detail})
+            finished = (rec["bg_id"] in completed_bg_ids) if rec["bg_id"] else completed_any_bg
+            if not finished:
+                flags.append({"kind": "background_running", "command": cmd, "detail": f"{detail} still running at stream end"})
+        if rec["interrupted"]:
+            flags.append({"kind": "interrupted", "command": cmd, "detail": "tool call interrupted"})
+        if rec["timed_out"]:
+            detail = f"timedOutAfterMs={rec['timeout_ms']}" if rec["timeout_ms"] is not None else "command timed out"
+            flags.append({"kind": "timed_out", "command": cmd, "detail": detail})
+        if TEST_CMD_RE.search(rec["command"]):
+            comp = _compound_reason(rec["command"])
+            if comp:
+                flags.append({"kind": "compound_test", "command": cmd, "detail": comp})
+            m = NARROW_TEST_FLAG_RE.search(rec["command"])
+            if m:
+                flags.append({"kind": "narrowed_test", "command": cmd, "detail": m.group(1)})
+    return flags
+
+
 GEMINI_PRICES: dict[str, dict[str, float]] = {
     "gemini-2.5-pro": {"input": 1.25, "output": 10.0, "cache_read": 0.3125},
     "gemini-2.5-flash": {"input": 0.30, "output": 2.50, "cache_read": 0.075},
@@ -1262,7 +1410,7 @@ def payload_saboteur(model: dict, hashed: list[dict]) -> dict:
 
 
 def response(req: dict, status: str, payload: dict, reason: str | None = None, cost: dict | None = None, model: str | None = None,
-             kind: str | None = None) -> dict:
+             kind: str | None = None, shell_flags: list[dict] | None = None) -> dict:
     out = {"schema_version": 1, "run_id": req["run_id"], "role": req["role"], "stage": req["stage"], "attempt": req["attempt"],
            "status": status, "cost": cost, "payload": payload}
     if reason:
@@ -1271,6 +1419,8 @@ def response(req: dict, status: str, payload: dict, reason: str | None = None, c
         out["error_kind"] = kind
     if model:
         out["model"] = model
+    if shell_flags:
+        out["shell_flags"] = shell_flags
     return out
 
 
@@ -1317,6 +1467,7 @@ def run(req: dict, request_path: Path, out_dir: Path) -> dict:
         prompt = build_prompt(role, stage, instructions(req), req_text,
                               input_files(request_path.parent, request_path), work_files(work) if without_tools else None, fb_work)
     print(f"a2dlc-roles: role={role} stage={stage} llm={llm} prompt={len(prompt.encode('utf-8'))}B", file=sys.stderr)
+    shell_flags: list[dict] = []
     if llm == "openrouter":
         text, cost, model = call_openrouter(prompt)
     elif llm == "entropos":
@@ -1333,6 +1484,8 @@ def run(req: dict, request_path: Path, out_dir: Path) -> dict:
                 # the other roles touch nothing: ephemeral cwd, so /out only carries what the role delivers
                 with tempfile.TemporaryDirectory() as tmp:
                     stdout, stderr, code = call_cli(cmd, prompt, tmp, stream, budget)
+            if builder and llm == "claude":
+                shell_flags = inspect_claude_stream(stream_events(stdout))
             text, cost, model = {"claude": read_claude, "acp": read_acp}.get(llm, read_gemini)(stdout, stderr, code)
         except Failure as f:
             if builder and llm == "claude":
@@ -1350,7 +1503,7 @@ def run(req: dict, request_path: Path, out_dir: Path) -> dict:
         raise Failure(f.reason, cost, model, f.kind)
     try:
         if status == "refused":
-            return response(req, "refused", {}, reason, cost, model)
+            return response(req, "refused", {}, reason, cost, model, shell_flags=shell_flags)
         if role == PROPOSE_ROLE:
             validate_propose(payload, files)
         if role == PLANNER_ROLE:
@@ -1363,7 +1516,7 @@ def run(req: dict, request_path: Path, out_dir: Path) -> dict:
             write_files(work, files)
         else:
             write_files(out_dir / "files", files)
-        return response(req, "ok", payload, reason, cost, model)
+        return response(req, "ok", payload, reason, cost, model, shell_flags=shell_flags)
     except Failure as f:
         raise Failure(f.reason, cost, model, f.kind)
 

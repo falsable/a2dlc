@@ -118,6 +118,12 @@ const (
 	RoleError   = "error"
 )
 
+type ShellFlag struct {
+	Kind    string `json:"kind"`
+	Command string `json:"command"`
+	Detail  string `json:"detail,omitempty"`
+}
+
 type RoleResponse struct {
 	SchemaVersion int             `json:"schema_version"`
 	RunID         string          `json:"run_id"`
@@ -129,6 +135,7 @@ type RoleResponse struct {
 	ErrorKind     string          `json:"error_kind,omitempty"`
 	Cost          *Cost           `json:"cost"`
 	Model         string          `json:"model,omitempty"`
+	ShellFlags    []ShellFlag     `json:"shell_flags,omitempty"`
 	Payload       json.RawMessage `json:"payload"`
 }
 
