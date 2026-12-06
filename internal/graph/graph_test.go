@@ -163,6 +163,43 @@ func TestUnresolvedInKeepsTheImportsOfReachingFilesAsReported(t *testing.T) {
 	}
 }
 
+func TestTestsNamedAfterMatchesModuleStemAcrossConventions(t *testing.T) {
+	tests := []string{
+		"tests/test_devices.py",
+		"tests/test_devices_tool_decision_reasons.py",
+		"tests/api/test_devices_http.py",
+		"tests/devices_test.go",
+		"tests/devices.test.ts",
+		"tests/devices.spec.tsx",
+		"tests/DevicesTest.php",
+		"tests/test_deviceslist.py",
+		"tests/test_other.py",
+		"tests/test_main.py",
+		"tests/test_index.ts",
+	}
+	got := TestsNamedAfter([]string{
+		"app/api/routes/devices.py",
+		"app/__init__.py",
+		"src/index.ts",
+		"cmd/app/main.go",
+	}, tests)
+	want := []string{
+		"tests/DevicesTest.php",
+		"tests/api/test_devices_http.py",
+		"tests/devices.spec.tsx",
+		"tests/devices.test.ts",
+		"tests/devices_test.go",
+		"tests/test_devices.py",
+		"tests/test_devices_tool_decision_reasons.py",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if TestsNamedAfter(nil, tests) == nil || len(TestsNamedAfter(nil, tests)) != 0 {
+		t.Fatal("no sources gives empty non-nil slice")
+	}
+}
+
 func TestNormalizeSortsAndDropsRepeats(t *testing.T) {
 	in := []contract.DiscoveredEdge{
 		{From: "b", To: "x", Via: ViaImport},

@@ -77,6 +77,67 @@ func TestTier0SelectsAffectedTestsFromDepsGraph(t *testing.T) {
 	}
 }
 
+func TestTier0SelectsTestsNamedAfterChangedModuleWhenNotImported(t *testing.T) {
+	a, _, dir := newRepo(t)
+	write(t, dir, ".a2dlc/config.json", `{
+		"schema_version":1,
+		"engines":[{"language":"python","image":"eng-py:1","paths":["app/**"],"budget":{}}],
+		"tests":{"image":"tests:1","paths":["tests/**"],"command":"nop"}
+	}`)
+	write(t, dir, "app/api/routes/devices.py", "IMPL devices\n")
+	write(t, dir, "tests/test_router_wiring.py", "tw uses:devices\n")
+	write(t, dir, "tests/test_devices_tool_decision_reasons.py", "td uses:client\n")
+	write(t, dir, "tests/test_unrelated.py", "tu uses:other\n")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-qm", "init")
+
+	// Only test_router_wiring.py imports devices.py directly; test_devices_tool_decision_reasons.py exercises it
+	// through an HTTP client fixture and has no import edge in deps_graph.
+	dr := &depsFake{fakeEngine: &fakeEngine{}, edges: []contract.DepsEdge{
+		{From: "tests/test_router_wiring.py", To: "app/api/routes/devices.py"},
+	}}
+	a.Runner = dr
+	ft := &fakeTests{}
+	a.Tests = ft
+
+	cand := candidateOf(t, a, map[string]string{"app/api/routes/devices.py": "IMPL devices\n# changed\n"})
+	r, _, err := a.Tier0With(context.Background(), "HEAD", cand, nil, Tier0Extra{Tests: true})
+	if err != nil || !r.Reviewed {
+		t.Fatalf("Tier0With failed: r=%+v err=%v", r, err)
+	}
+	want := "tests/test_devices_tool_decision_reasons.py tests/test_router_wiring.py"
+	if len(ft.selected) != 1 || strings.TrimSpace(ft.selected[0]) != want {
+		t.Fatalf("expected A2DLC_TESTS=%q, got selected=%+v", want, ft.selected)
+	}
+}
+
+func TestTier0ImpactFileIncludesAlwaysTests(t *testing.T) {
+	a, _, dir := newRepo(t)
+	write(t, dir, ".a2dlc/config.json", `{
+		"schema_version":1,
+		"engines":[],
+		"tests":{"image":"tests:1","paths":["tests/**"],"command":"nop"}
+	}`)
+	write(t, dir, ".tests-impact.json", `{"always":["tests/test_invariants.t"],"by_file":{"src/a.py":["tests/test_a.t"]}}`)
+	write(t, dir, "src/a.py", "IMPL a\n")
+	write(t, dir, "tests/test_a.t", "ta uses:a\n")
+	write(t, dir, "tests/test_invariants.t", "ti uses:a\n")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-qm", "init")
+
+	cand := candidateOf(t, a, map[string]string{"src/a.py": "IMPL a\n# changed\n"})
+	ft := &fakeTests{}
+	a.Tests = ft
+	r, _, err := a.Tier0With(context.Background(), "HEAD", cand, nil, Tier0Extra{Tests: true})
+	if err != nil || !r.Reviewed {
+		t.Fatalf("Tier0With failed: r=%+v err=%v", r, err)
+	}
+	want := "tests/test_a.t tests/test_invariants.t"
+	if len(ft.selected) != 1 || strings.TrimSpace(ft.selected[0]) != want {
+		t.Fatalf("expected A2DLC_TESTS=%q, got selected=%+v", want, ft.selected)
+	}
+}
+
 type depsFake struct {
 	*fakeEngine
 	edges []contract.DepsEdge
