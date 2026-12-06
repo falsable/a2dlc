@@ -76,6 +76,9 @@ func (f *engineRun) Tier0(_ context.Context, _ contract.EngineConfig, req contra
 	for _, file := range req.ChangedFiles {
 		b, _ := os.ReadFile(filepath.Join(candidateDir, file))
 		for i, l := range strings.Split(string(b), "\n") {
+			if strings.Contains(l, "NOMYPY") {
+				r.Findings = append(r.Findings, contract.Tier0Finding{Kind: contract.Tier0Tool, File: file, Message: "mypy --strict did not run (missing, down, or over 120 s): no typecheck in this round"})
+			}
 			if strings.Contains(l, "ROTO") {
 				n := i + 1
 				r.Findings = append(r.Findings, contract.Tier0Finding{Kind: contract.Tier0Compile, File: file, Line: &n, Message: "invalid syntax"})
@@ -730,5 +733,23 @@ func TestStage3BuilderRoundsShareOneSessionDir(t *testing.T) {
 	}
 	if fi, err := os.Stat(got[0]); err != nil || !fi.IsDir() {
 		t.Fatalf("session dir: %v", err)
+	}
+}
+
+// A round whose only Tier 0 findings are tooling (mypy did not run) ends the stage like a downed engine: it is not sent to
+// the builder, which cannot fix it, and no further round is launched.
+func TestStage3ToolingOnlyFindingsAreNotFeedback(t *testing.T) {
+	a, _, _ := repoBuilder(t)
+	var requests []contract.BuilderRequest
+	launcherFake := &fakeLauncher{script: fakeBuilder(t, &requests, func(contract.BuilderRequest) map[string]string {
+		return map[string]string{"src/f.py": "def f(x):\n    return x * 2  # NOMYPY\n"}
+	})}
+	st, err := Run(context.Background(), a, launcherFake, Options{Slice: "tooling", MaxInner: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3 := st.Stages[5]
+	if len(requests) != 1 || s3.Status != contract.StageFailed || !strings.HasPrefix(s3.Reason, "Tier 0 could not run: ") {
+		t.Fatalf("requests=%d stage=%+v", len(requests), s3)
 	}
 }
