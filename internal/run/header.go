@@ -36,6 +36,7 @@ type headerError struct{ clave, reason string }
 func readHeaders(text string) (map[string]any, []headerError) {
 	vals := map[string]any{}
 	var errs []headerError
+	text = strings.TrimPrefix(text, "\xef\xbb\xbf")
 	for i, line := range strings.Split(text, "\n") {
 		m := reHeader.FindStringSubmatch(strings.TrimRight(line, "\r"))
 		if m == nil {
@@ -162,8 +163,8 @@ func reviewHeaders(work string, files []string, request contract.BuilderHeader, 
 			diffs = append(diffs, fmt.Sprintf("contract_hash %q (the run has %s)", s, expected))
 		}
 		if len(diffs) > 0 && base != nil {
-			if text, ok := base(rel); ok {
-				if bvals, _ := readHeaders(text); reflect.DeepEqual(vals, bvals) {
+			if text, ok := base(filepath.ToSlash(rel)); ok {
+				if bvals, _ := readHeaders(text); sameHeaderIdentity(vals, bvals) {
 					from, _ := vals["slice_id"].(string)
 					r.notes = append(r.notes, fmt.Sprintf("@a2dlc header of %s is inherited from slice %q: this run did not update it (%s)", rel, from, strings.Join(diffs, ", ")))
 					diffs = nil
@@ -185,6 +186,19 @@ func reviewHeaders(work string, files []string, request contract.BuilderHeader, 
 		r.notes = append(r.notes, "@a2dlc header missing in "+strings.Join(r.faltan, ", ")+" (the engine's Tier 0 lint decides whether it is an error)")
 	}
 	return r, nil
+}
+
+// sameHeaderIdentity reports whether vals and bvals declare the same run-identity fields (slice_id, mode,
+// contract_hash): the only fields that reviewHeaders checks for a foreign-run mismatch.
+func sameHeaderIdentity(vals, bvals map[string]any) bool {
+	for _, k := range []string{"slice_id", "mode", "contract_hash"} {
+		v, vok := vals[k]
+		bv, bvok := bvals[k]
+		if vok != bvok || !reflect.DeepEqual(v, bv) {
+			return false
+		}
+	}
+	return true
 }
 
 // hasError reports whether a line with the given key could not be read: that key is present, though malformed.
