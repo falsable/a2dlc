@@ -587,3 +587,51 @@ func TestStage5MutatesTheChosenCandidate(t *testing.T) {
 		t.Fatalf("%+v", rep)
 	}
 }
+
+// runnerNoLoad is runnerMutant, except that a tree carrying MUT_B ends with exit and no JUnit: the suite did not load.
+type runnerNoLoad struct {
+	*runnerMutant
+	exit int
+}
+
+func (f runnerNoLoad) RunTests(ctx context.Context, c contract.TestsConfig, cmd string, env map[string]string, tree string) (engine.TestRun, error) {
+	if b, _ := os.ReadFile(filepath.Join(tree, "src/f.py")); strings.Contains(string(b), "MUT_B") {
+		return engine.TestRun{Exit: f.exit, Log: "ImportError while loading conftest"}, nil
+	}
+	return f.runnerMutant.RunTests(ctx, c, cmd, env, tree)
+}
+
+// A mutant that stops the suite from loading (the command fails by itself, no JUnit) is killed by the tests that were
+// green without it; the same silence from the container runtime or a signal stays not judged.
+func TestStage5MutantThatStopsTheSuiteFromLoading(t *testing.T) {
+	for _, c := range []struct {
+		exit   int
+		status string
+	}{{4, contract.MutantKilled}, {125, contract.MutantInconclusive}, {137, contract.MutantInconclusive}} {
+		a, dir, _, r := repoMutation(t, "")
+		a.Tests = runnerNoLoad{r, c.exit}
+		launcher := &fakeLauncher{script: fakeSaboteur("tests/test_sab.t", "t_sab passed\n")}
+		st, err := Run(context.Background(), a, launcher, Options{Slice: "mut.v1", MaxRounds: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := readMutation(t, dir, "mut.v1")
+		m := mutantsByID(rep)["m002"]
+		if m.Status != c.status {
+			t.Fatalf("exit %d: %+v", c.exit, m)
+		}
+		if c.status == contract.MutantKilled {
+			if strings.Join(m.KilledBy, ",") != "tests/test_f.t::c::t_f,tests/test_old.t::c::old" && strings.Join(m.KilledBy, ",") != "tests/test_f.t::c::t_f" {
+				t.Fatalf("killed_by %v", m.KilledBy)
+			}
+			if !strings.HasPrefix(m.Reason, "the suite did not load with this mutant: ") || rep.Verdict != contract.PASS || st.Outcome == nil || *st.Outcome != contract.PASS || len(launcher.seen) != 0 {
+				t.Fatalf("%+v verdict=%s outcome=%v launches=%d", m, rep.Verdict, st.Outcome, len(launcher.seen))
+			}
+			if problems, err := VerifyRun(a, "mut.v1"); err != nil || len(problems) != 0 {
+				t.Fatalf("%v %v", problems, err)
+			}
+		} else if rep.Verdict == contract.PASS || len(m.KilledBy) != 0 {
+			t.Fatalf("exit %d: verdict %s %+v", c.exit, rep.Verdict, m)
+		}
+	}
+}

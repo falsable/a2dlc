@@ -166,7 +166,8 @@ func (m *Machine) measureMutants(ctx context.Context, d app.DiffMutable, overlay
 		rep.Tests = append(rep.Tests, f)
 	}
 	sort.Strings(rep.Tests)
-	withoutRunning := "" // the reason no mutant runs in this round
+	withoutRunning := ""    // the reason no mutant runs in this round
+	var cleanGreen []string // the tests green on the candidate without mutation
 	warm := m.app.WarmTestsFor(ctx, m.baseSha)
 	if len(rep.Tests) > 0 {
 		clean, err := m.app.RunTestsWarm(ctx, warm, d.Tree, ov, rep.Tests, d.Sources)
@@ -180,6 +181,7 @@ func (m *Machine) measureMutants(ctx context.Context, d app.DiffMutable, overlay
 			if rep.RedOnCandidate = clean.With(junit.Red); len(rep.RedOnCandidate) > 0 {
 				withoutRunning = "T has red tests on the candidate without mutation: the oracle (Stage 4) has to judge them first"
 			}
+			cleanGreen = clean.With(func(s string) bool { return s == contract.TestPassed })
 		}
 	}
 	results := make([]contract.MutantResult, len(d.Mutants))
@@ -240,6 +242,11 @@ func (m *Machine) measureMutants(ctx context.Context, d app.DiffMutable, overlay
 					switch {
 					case c.Reason != "" && ctx.Err() != nil:
 						results[i].Status, results[i].Reason = contract.MutantNotRun, "run interrupted: "+ctx.Err().Error()
+					case c.NoLoad && len(cleanGreen) > 0:
+						// The same command loaded and ran T green on the candidate; with the mutant it fails before any
+						// test runs, so none of those tests passes: the suite detects the mutant.
+						results[i].Status, results[i].KilledBy = contract.MutantKilled, cleanGreen
+						results[i].Reason = "the suite did not load with this mutant: " + c.Reason
 					case c.Reason != "":
 						results[i].Status, results[i].Reason = contract.MutantInconclusive, c.Reason
 					default:
