@@ -228,3 +228,40 @@ func TestStage3ChangingTheBasesHeaderToAnotherSliceFails(t *testing.T) {
 		t.Fatalf("%+v", s3)
 	}
 }
+
+// Inherited headers survive line-ending changes (LF/CRLF), a UTF-8 BOM, and edits to non-identity fields
+// such as rationale, because only slice_id, mode, and contract_hash identify the run (a2dlc-cja3).
+func TestReviewHeadersInheritedAcrossCRLFAndNonIdentityEdits(t *testing.T) {
+	sixLinesLF := strings.Join([]string{
+		`# @a2dlc:slice_id = "beads-demo-a4x1.14fa9b"`,
+		`# @a2dlc:mode = "lite"`,
+		`# @a2dlc:rationale = "original rationale"`,
+		`# @a2dlc:rejected_alternatives = []`,
+		`# @a2dlc:protected_invariants = []`,
+		`# @a2dlc:do_not_refactor = []`,
+		"",
+	}, "\n")
+	sixLinesCRLF := strings.ReplaceAll(sixLinesLF, "\n", "\r\n")
+	editedRationale := strings.Replace(sixLinesLF, `"original rationale"`, `"updated rationale"`, 1)
+
+	dir := t.TempDir()
+	write(t, dir, "lf.py", sixLinesLF+"x = 2\n")
+	write(t, dir, "crlf.py", sixLinesCRLF+"x = 2\r\n")
+	write(t, dir, "bom.py", "\xef\xbb\xbf"+sixLinesLF+"x = 2\n")
+	write(t, dir, "rationale.py", editedRationale+"x = 2\n")
+
+	baseText := sixLinesLF + "x = 1\n"
+	base := func(rel string) (string, bool) { return baseText, true }
+	request := contract.BuilderHeader{SliceID: "beads-demo-3jql_1.b90821", Mode: "lite"}
+
+	rev, err := reviewHeaders(dir, []string{"lf.py", "crlf.py", "bom.py", "rationale.py"}, request, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rev.mismatch) != 0 {
+		t.Fatalf("expected no mismatch for inherited headers, got %v", rev.mismatch)
+	}
+	if len(rev.notes) != 4 {
+		t.Fatalf("expected 4 inherited notes, got %v", rev.notes)
+	}
+}
