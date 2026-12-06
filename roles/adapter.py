@@ -313,6 +313,51 @@ def feedback_work_files(req: dict, work: Path) -> list[tuple[str, str]]:
     return out
 
 
+# Protocol-envelope fields of request.json that the adapter fills in response.json and the model does not need (a2dlc-awi).
+PROMPT_DROP_ENVELOPE = frozenset({"schema_version", "run_id", "attempt", "inputs", "workdir"})
+# Static payload keys already present in round 1's session history on --resume.
+RESUMED_DROP_PAYLOAD = frozenset({"header", "engine_language", "paradigm", "intent", "contract", "probes"})
+# /in files that are already embedded verbatim inside request.json's payload when present as a non-empty dict.
+EMBEDDED_INPUT_MAP = {
+    "tier0_feedback.json": "tier0_feedback",
+    "tier0_feedback_orthogonal.json": "tier0_feedback",
+    "intent.json": "intent",
+    "backtranslation.json": "backtranslation",
+}
+
+
+def prompt_request_text(request_text: str, resumed: bool = False) -> str:
+    """Trim envelope noise (and static round-1 payload fields on --resume) from request.json before sending to the model."""
+    try:
+        doc = json.loads(request_text)
+    except (ValueError, TypeError):
+        return request_text.strip()
+    if not isinstance(doc, dict):
+        return request_text.strip()
+    trimmed = {k: v for k, v in doc.items() if k not in PROMPT_DROP_ENVELOPE}
+    if resumed and isinstance(trimmed.get("payload"), dict):
+        trimmed["payload"] = {k: v for k, v in trimmed["payload"].items() if k not in RESUMED_DROP_PAYLOAD}
+    return json.dumps(trimmed, ensure_ascii=False)
+
+
+def filter_inputs_for_prompt(request_text: str, inputs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Drop /in files already embedded verbatim in request.json's payload so the model does not pay twice for the same JSON."""
+    try:
+        doc = json.loads(request_text)
+    except (ValueError, TypeError):
+        return inputs
+    payload = doc.get("payload") if isinstance(doc, dict) else None
+    if not isinstance(payload, dict):
+        return inputs
+    out = []
+    for name, content in inputs:
+        key = EMBEDDED_INPUT_MAP.get(name)
+        if key and isinstance(payload.get(key), dict) and payload.get(key):
+            continue
+        out.append((name, content))
+    return out
+
+
 def build_prompt(role: str, stage: str, instructions: str, request_text: str, inputs: list[tuple[str, str]],
                  work: tuple[list[tuple[str, str]], list[str]] | None = None,
                  feedback_work: list[tuple[str, str]] | None = None) -> str:
@@ -322,10 +367,12 @@ def build_prompt(role: str, stage: str, instructions: str, request_text: str, in
         output = OUTPUT_BUILDER if work is None else OUTPUT_BUILDER_NO_TOOLS
     else:
         output = OUTPUT_JSON
+    req_rendered = prompt_request_text(request_text, resumed=False)
+    filtered_inputs = filter_inputs_for_prompt(request_text, inputs)
     parts = [instructions.strip(), output,
               "## Inputs\n\nOnly these inputs count: you have no other source about the project.\n",
-              f"### request.json\n\n```json\n{request_text.strip()}\n```\n"]
-    for name, content in inputs:
+              f"### request.json\n\n```json\n{req_rendered}\n```\n"]
+    for name, content in filtered_inputs:
         parts.append(f"### {name}\n\n```\n{content.rstrip()}\n```\n")
     if work is not None:
         with_files, only_listed = work
@@ -347,9 +394,10 @@ def build_prompt(role: str, stage: str, instructions: str, request_text: str, in
 def build_resumed_prompt(role: str, request_text: str, feedback_work: list[tuple[str, str]] | None = None) -> str:
     """Incremental prompt sent when Claude resumes an existing session (--resume): omits static role instructions
     and unchanged /in documents already present in session history, sending only new Tier 0 feedback and touched files."""
+    req_rendered = prompt_request_text(request_text, resumed=True)
     parts = [
         "## Response format\n\nAnswer ONLY with the final JSON object {status, reason, files, payload} matching this role's contract.",
-        f"### request.json\n\n```json\n{request_text.strip()}\n```\n",
+        f"### request.json\n\n```json\n{req_rendered}\n```\n",
     ]
     if feedback_work:
         parts.append("## /work (files named in tier0_feedback)\n")
