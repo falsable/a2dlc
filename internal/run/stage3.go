@@ -403,6 +403,10 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 		if role == contract.RoleBuilderPrimary && m.intent != nil && m.intent.Paradigm != "" {
 			paradigm = m.intent.Paradigm
 		}
+		if cfg != nil && cfg.Paradigm != "" {
+			// the tier_up round follows its own role's paradigm: a stronger model is given boundary rules, not the method
+			paradigm = cfg.Paradigm
+		}
 		pl := contract.BuilderRequest{Intent: in.intent, Contract: in.contractJSON, Probes: in.probes, Round: round, MaxRounds: maxRounds, Tier0Feedback: feedback, Header: &header, Boundary: in.boundary,
 			EngineLanguage: in.engineLanguage, Paradigm: paradigm, Critical: in.critical}
 		roundStart := time.Now()
@@ -517,6 +521,11 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 		}
 		if _, err := m.writeArtifact(tier0Artifact, res); err != nil {
 			return buildResult{}, err
+		}
+		// a tool of the engine that did not run (mypy over its timeout, missing) is not the builder's to fix: like a downed
+		// engine, it ends the stage instead of spending paid rounds that cannot change it
+		if !res.OK && onlyKind(res.Findings, contract.Tier0Tool) {
+			return buildResult{status: contract.StageFailed, reason: "Tier 0 could not run: " + findingsSummary(&res)}, nil
 		}
 		// tests.tier0_coverage once: coverage findings go back one time; after that (or on the last round) a tree whose only
 		// findings are coverage is the candidate, and Stage 4's precondition, not the builder's rounds, decides it
@@ -635,8 +644,13 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 
 // onlyCoverage says whether findings is non-empty and every finding is a Tier 0 coverage finding.
 func onlyCoverage(findings []contract.Tier0Finding) bool {
+	return onlyKind(findings, contract.Tier0Coverage)
+}
+
+// onlyKind says whether findings is not empty and every finding is of that kind.
+func onlyKind(findings []contract.Tier0Finding, kind string) bool {
 	for _, f := range findings {
-		if f.Kind != contract.Tier0Coverage {
+		if f.Kind != kind {
 			return false
 		}
 	}

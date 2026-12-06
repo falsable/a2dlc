@@ -325,3 +325,23 @@ func TestCB02bGreenTier0RoundBetweenEqualFindingsIsNotAStall(t *testing.T) {
 		t.Fatalf("%+v %d", s3, len(requests))
 	}
 }
+
+// The tier_up round's request carries the tier_up role's own paradigm, over the base role's and the intent's.
+func TestCB02bTierUpRoundUsesItsOwnParadigm(t *testing.T) {
+	a, dir, _ := repoBuilder(t)
+	write(t, dir, ".a2dlc/roles.json", `{"schema_version":1,"roles":{"builder_primary":{"family":"claude","image":"img:1","argv":["sh","x"],"retries":0,"paradigm":"state_machine",
+ "tier_up":{"family":"claude","image":"img:2","argv":["sh","y"],"retries":0,"paradigm":"free"}}}}`)
+	var requests []contract.BuilderRequest
+	launcherFake := &fakeLauncher{script: fakeBuilder(t, &requests, func(pl contract.BuilderRequest) map[string]string {
+		if pl.Round < 3 {
+			return alwaysBroken(pl)
+		}
+		return map[string]string{"src/f.py": fixed}
+	})}
+	if _, err := Run(context.Background(), a, launcherFake, Options{Slice: "cb2b-par", MaxInner: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 3 || requests[0].Paradigm != "state_machine" || requests[1].Paradigm != "state_machine" || requests[2].Paradigm != "free" {
+		t.Fatalf("paradigms per round: %q %q %q", requests[0].Paradigm, requests[1].Paradigm, requests[len(requests)-1].Paradigm)
+	}
+}
