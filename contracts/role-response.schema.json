@@ -18,6 +18,22 @@
     },
     "cost": { "$ref": "run-defs.schema.json#/$defs/cost" },
     "model": { "type": "string", "description": "What the CLI said it used, if it said so. It is a declaration, not proof." },
+    "shell_flags": {
+      "type": "array",
+      "description": "Optional, builder calls only: Bash calls from stream-json that were backgrounded, still running at end, interrupted, timed out, or test commands that were compound or narrowed by a flag. Absent when none were observed.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": ["backgrounded", "background_running", "interrupted", "timed_out", "compound_test", "narrowed_test"]
+          },
+          "command": { "type": "string", "minLength": 1 },
+          "detail": { "type": "string", "minLength": 1 }
+        },
+        "required": ["kind", "command"],
+        "additionalProperties": false
+      }
+    },
     "payload": { "type": "object" }
   },
   "required": ["schema_version", "run_id", "role", "stage", "attempt", "status", "cost", "payload"],
