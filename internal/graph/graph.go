@@ -221,6 +221,76 @@ func UnresolvedIn(entries []string, reach map[string]bool) []string {
 	return out
 }
 
+// genericSourceStems are entrypoint filenames that carry no module identity on their own, so matching tests by stem
+// against them would pull unrelated files.
+var genericSourceStems = map[string]bool{
+	"":         true,
+	"__init__": true,
+	"index":    true,
+	"mod":      true,
+	"main":     true,
+}
+
+// TestsNamedAfter returns the sorted, deduplicated test files whose basename stem matches a changed source file's stem.
+// This complements import-graph reach for tests that exercise a module indirectly (for example, over HTTP through a
+// client fixture) without importing it directly.
+func TestsNamedAfter(sources, tests []string) []string {
+	stems := map[string]bool{}
+	for _, src := range sources {
+		if s := sourceStem(src); !genericSourceStems[s] {
+			stems[s] = true
+		}
+	}
+	if len(stems) == 0 || len(tests) == 0 {
+		return []string{}
+	}
+	var out []string
+	for _, tf := range tests {
+		ts := testStem(tf)
+		if ts == "" {
+			continue
+		}
+		for s := range stems {
+			if ts == s || strings.HasPrefix(ts, s+"_") || strings.HasPrefix(ts, s+"-") || strings.HasPrefix(ts, s+".") {
+				out = append(out, tf)
+				break
+			}
+		}
+	}
+	return unique(out)
+}
+
+func sourceStem(p string) string {
+	base := path.Base(p)
+	return strings.ToLower(strings.TrimSuffix(base, path.Ext(base)))
+}
+
+func testStem(p string) string {
+	base := path.Base(p)
+	name := strings.TrimSuffix(base, path.Ext(base))
+	// Strip CamelCase Test/Spec suffixes before lowercasing (e.g. DevicesTest.php -> Devices).
+	switch {
+	case strings.HasSuffix(name, "Test") && len(name) > 4:
+		name = name[:len(name)-4]
+	case strings.HasSuffix(name, "Spec") && len(name) > 4:
+		name = name[:len(name)-4]
+	}
+	name = strings.ToLower(name)
+	for _, prefix := range []string{"test_", "test-"} {
+		if strings.HasPrefix(name, prefix) {
+			name = name[len(prefix):]
+			break
+		}
+	}
+	for _, suffix := range []string{"_test", "-test", ".test", ".spec"} {
+		if strings.HasSuffix(name, suffix) {
+			name = name[:len(name)-len(suffix)]
+			break
+		}
+	}
+	return name
+}
+
 // Normalize sorts the edges by via, from and to, and drops the repeated ones. It never returns nil: an empty report
 // is written the same way on every run.
 func Normalize(edges []contract.DiscoveredEdge) []contract.DiscoveredEdge {

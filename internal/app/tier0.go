@@ -507,6 +507,7 @@ func (a App) selectFromImpactFile(tree string, changedTests, sources []string) [
 		return nil
 	}
 	var nested struct {
+		Always   []string            `json:"always"`
 		ByFile   map[string][]string `json:"by_file"`
 		ByTarget map[string][]string `json:"by_target"`
 	}
@@ -520,6 +521,11 @@ func (a App) selectFromImpactFile(tree string, changedTests, sources []string) [
 	selected := map[string]bool{}
 	for _, tf := range changedTests {
 		selected[tf] = true
+	}
+	for _, tf := range nested.Always {
+		if _, err := a.Repo.Blob(tree, tf); err == nil {
+			selected[tf] = true
+		}
 	}
 	for _, src := range sources {
 		var mapped []string
@@ -593,13 +599,17 @@ func (a App) selectFromDepsGraph(ctx context.Context, cfg contract.Config, baseS
 		allEdges = append(allEdges, r.Edges...)
 	}
 	reach := graph.Reach(allEdges, srcSet)
+	named := map[string]bool{}
+	for _, tf := range graph.TestsNamedAfter(sources, allTests) {
+		named[tf] = true
+	}
 	selected := map[string]bool{}
 	for _, tf := range changedTests {
 		selected[tf] = true
 	}
 	hits := 0
 	for _, tf := range allTests {
-		if reach[tf] {
+		if reach[tf] || named[tf] {
 			selected[tf] = true
 			hits++
 		}
