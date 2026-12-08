@@ -79,6 +79,8 @@ type BuilderHeader struct {
 	ProtectedInvariants  []string `json:"protected_invariants"`
 	RejectedAlternatives []string `json:"rejected_alternatives"`
 	DoNotRefactor        []string `json:"do_not_refactor"`
+	// NoHeaderPaths are shared registry/generated/doc paths that must never carry an @a2dlc header (factory-jn1).
+	NoHeaderPaths []string `json:"no_header_paths,omitempty"`
 }
 
 // BuilderResponse is the payload of an ok response from the Builder: a declaration, not proof (what counts is /work).

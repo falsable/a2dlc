@@ -517,6 +517,9 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 				// a downed engine is not feedback: sending it to the builder would spend paid rounds on something that is not its own
 				return buildResult{status: contract.StageFailed, reason: "Tier 0 could not run: " + err.Error()}, nil
 			}
+			if cfg, cerr := m.app.Config(); cerr == nil && len(cfg.NoHeaderPaths) > 0 {
+				res = filterNoHeaderFindings(res, cfg.NoHeaderPaths)
+			}
 			tier0Cache[tree] = cachedTier0{res: res, unreviewed: unreviewed}
 		}
 		if _, err := m.writeArtifact(tier0Artifact, res); err != nil {

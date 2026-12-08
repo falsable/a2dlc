@@ -82,6 +82,9 @@ type Config struct {
 	// is INCONCLUSIVE (out_of_scope no_engine) unless one of these matches it, and then it is PASS with reason
 	// excluded_by_config (a2dlc-bt9).
 	OutOfScopePaths []string `json:"out_of_scope_paths,omitempty"`
+	// NoHeaderPaths are globs/paths of shared files (registries, generated files, docs) that must never take an
+	// @a2dlc header; passed to the Builder in request.header.no_header_paths and skipped by Stage 3 (factory-jn1).
+	NoHeaderPaths []string `json:"no_header_paths,omitempty"`
 	// CriticalCode are globs over "file" or "file::symbol" naming the code where a behavior divergence stays FAIL until a
 	// signed waiver. Absent means nothing is critical: every divergence is a note in the receipt (VerdictTarget.Note).
 	CriticalCode []string `json:"critical_code,omitempty"`

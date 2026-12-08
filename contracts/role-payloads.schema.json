@@ -102,7 +102,8 @@
         "contract_hash": { "oneOf": [{ "type": "null" }, { "$ref": "run-defs.schema.json#/$defs/sha256" }] },
         "protected_invariants": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "rejected_alternatives": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "do_not_refactor": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        "do_not_refactor": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "no_header_paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Paths or globs from config.no_header_paths that must never receive an @a2dlc header." }
       },
       "required": ["slice_id", "mode", "contract_hash", "protected_invariants", "rejected_alternatives", "do_not_refactor"],
       "additionalProperties": false
