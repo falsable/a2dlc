@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -99,6 +100,9 @@ func (m *Machine) requestHeader(intent, contractJSON json.RawMessage) (contract.
 	}
 	c := contract.BuilderHeader{SliceID: m.state.SliceID, Mode: m.state.Mode,
 		ProtectedInvariants: withoutNil(it.Invariants), RejectedAlternatives: withoutNil(it.RejectedAlternatives), DoNotRefactor: withoutNil(doNotRefactor)}
+	if cfg, err := m.app.Config(); err == nil && len(cfg.NoHeaderPaths) > 0 {
+		c.NoHeaderPaths = append([]string(nil), cfg.NoHeaderPaths...)
+	}
 	if len(contractJSON) > 0 && string(contractJSON) != "null" {
 		h, err := HashFile(filepath.Join(m.dir, ArtContract))
 		if err != nil {
@@ -126,6 +130,52 @@ type headerReview struct {
 	notes    []string
 }
 
+// matchesNoHeader reports whether rel matches any entry in noHeaderPaths (exact path or glob).
+func matchesNoHeader(rel string, patterns []string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	clean := path.Clean(filepath.ToSlash(strings.TrimPrefix(rel, "./")))
+	for _, pat := range patterns {
+		p := path.Clean(filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(pat), "./")))
+		if p == "" || p == "." {
+			continue
+		}
+		if clean == p {
+			return true
+		}
+		if ok, err := path.Match(p, clean); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+// filterNoHeaderFindings drops Tier0Header findings for files listed in config.no_header_paths so Stage 3
+// skips them even when require_header is on (factory-jn1).
+func filterNoHeaderFindings(res contract.Tier0Response, noHeaderPaths []string) contract.Tier0Response {
+	if len(noHeaderPaths) == 0 || len(res.Findings) == 0 {
+		return res
+	}
+	kept := make([]contract.Tier0Finding, 0, len(res.Findings))
+	dropped := 0
+	for _, f := range res.Findings {
+		if f.Kind == contract.Tier0Header && matchesNoHeader(f.File, noHeaderPaths) {
+			dropped++
+			continue
+		}
+		kept = append(kept, f)
+	}
+	if dropped == 0 {
+		return res
+	}
+	res.Findings = kept
+	if len(kept) == 0 {
+		res.OK = true
+	}
+	return res
+}
+
 // reviewHeaders reads each changed file of a builder's /work. A file with slice_id, mode or contract_hash different
 // from the run's was written against another contract.json, unless its header is identical to the header of the same file
 // in the run's base: then an earlier slice wrote it (in chain mode the base carries what earlier steps integrated), this run
@@ -145,6 +195,20 @@ func reviewHeaders(work string, files []string, request contract.BuilderHeader, 
 			continue
 		}
 		vals, errs := readHeaders(string(b))
+		if matchesNoHeader(rel, request.NoHeaderPaths) {
+			if _, ok := vals["slice_id"]; ok {
+				// Reject stamping an @a2dlc header onto a shared file listed in no_header_paths (unless inherited unchanged).
+				if base != nil {
+					if baseText, exists := base(filepath.ToSlash(rel)); exists {
+						if baseVals, _ := readHeaders(baseText); sameHeaderIdentity(vals, baseVals) {
+							continue
+						}
+					}
+				}
+				r.mismatch = append(r.mismatch, fmt.Sprintf("%s: listed in no_header_paths and must not carry an @a2dlc header", rel))
+			}
+			continue
+		}
 		if _, ok := vals["slice_id"]; !ok && !hasError(errs, "slice_id") {
 			r.faltan = append(r.faltan, rel)
 		}
