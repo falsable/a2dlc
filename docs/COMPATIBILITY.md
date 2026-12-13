@@ -6,7 +6,7 @@ This file says how the three version numbers of A2-DLC relate, what counts as a 
 
 | Number | Where it is | What it identifies | Example |
 |---|---|---|---|
-| RFC version `vMAJOR.MINOR` | Title and status line of the RFC text ([rfcs/0001-a2dlc-protocol.md](../rfcs/0001-a2dlc-protocol.md)) | What a conforming implementation must do | `v3.4` |
+| RFC version `vMAJOR.MINOR` | Title and status line of the RFC text ([rfcs/0001-a2dlc-protocol.md](../rfcs/0001-a2dlc-protocol.md)) | What a conforming implementation must do | `v3.5` |
 | Release version `vX.Y.Z` | Git tag of the reference binary; `a2dlc_version` in `verdict.json` | One build of the reference implementation | `v0.4.1` |
 | `schema_version` | An integer field in every top-level document of [`contracts/`](../contracts); `const 1` in `contracts/defs.schema.json:6` | The shape of the JSON documents | `1` |
 
@@ -34,7 +34,7 @@ It does not bump when an optional field or an enum value is added, because of ru
 
 ## Unknown fields
 
-**Today every schema is closed.** `contracts/*.schema.json` set `additionalProperties: false`, and the reference implementation decodes with `DisallowUnknownFields` (`internal/contract/contract.go:540-543`). A document with a field its schema does not list is invalid, and the reference binary rejects it. A consumer does not drop unknown fields silently: a field the consumer does not know can be a restriction (for example `protected_paths` or `critical_code`), and rejecting is what keeps an older binary from ignoring it.
+**Today every schema is closed.** `contracts/*.schema.json` set `additionalProperties: false`, and the reference implementation decodes with `DisallowUnknownFields` (`decodeStrictValue` and `DecodeStrict` in `internal/contract/contract.go`). A document with a field its schema does not list is invalid, and the reference binary rejects it. A consumer does not drop unknown fields silently: a field the consumer does not know can be a restriction (for example `protected_paths` or `critical_code`), and rejecting is what keeps an older binary from ignoring it.
 
 **The pairing rule.** Because the schemas are closed, a document must be read with the schema of the release that produced it. The verdict says which release that is (`a2dlc_version`). Other documents do not carry it, so the producer's release has to be known another way, for example from the repository's pinned `A2DLC_VERSION`. A consumer that reads documents from a newer release than its own schema will reject the new fields, which is the intended outcome.
 

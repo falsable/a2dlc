@@ -27,11 +27,12 @@ Do not use "certified", "compliant", "approved" or "official" next to the name. 
 
 ### What the kit covers
 
-231 vectors in three classes, written against RFC-0001 v3.5 (mainly §6.4, the receipt):
+290 vectors in four classes, written against RFC-0001 v3.5 (mainly §6.4, the receipt):
 
 - **verifier**: decides whether a receipt is valid for a commit (tree hash, stale and missing receipts, notes and `critical_code`, waivers and signed approvals). The runner calls `<binary> verify --commit HEAD`.
 - **producer**: writes receipts and approvals. The runner calls `<binary> check --base <sha>` and `<binary> approve`.
 - **engine**: judges changed files inside a container, through the `/io`, `/base` and `/cand` interface.
+- **run**: decides whether a run folder verifies (the ledger chain, the authorizations the run used, the acceptance of a plan). The runner calls `<binary> verify-run --slice <id>` or `--plan <feature>`.
 
 To run it (Python 3.9+, git and ssh-keygen; Docker for the producer vectors that run an engine and for the engine class):
 

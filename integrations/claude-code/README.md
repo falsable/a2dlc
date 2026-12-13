@@ -5,17 +5,17 @@ installed per repo:
 
 - `PreToolUse` (Edit, Write, NotebookEdit, Bash): blocks edits to `protected_paths` without a signed approval, and
   `git push --no-verify`.
-- `Stop` (the end of every turn): runs level 0, `a2dlc check --level 0`. It runs no test, informs and never blocks: it
+- `Stop` (the end of every turn): runs level 0, `a2dlc check --level 0`. Level 0 runs no test, informs and never blocks: it
   writes `.a2dlc/reports/level0.json` (changed sources and tests, the test functions the diff brings, changed sources
   no changed test imports directly, changed lines that are declaration-only or defensive handlers, protected paths
   touched) and shows a one-line summary to the person. Claude Code does not pass a Stop hook's output to the model, so
-  the agent reads the receipt file. `agent_hook.max_blocks` no longer applies to `Stop`.
+  the agent reads the receipt file. The hook also starts a level 1 `check` in the background (`A2DLC_BACKGROUND=off` turns it off); once that answer for the current tree is not `PASS`, `Stop` answers `{"decision":"block"}` with the findings the agent can fix itself, once per tree and at most `agent_hook.max_blocks` times per session.
 
 The two levels and when they run:
 
 | Level | Command | When | Blocks |
 |---|---|---|---|
-| 0, static | `a2dlc check --level 0` (the `Stop` hook) | every agent turn | no |
+| 0, static | `a2dlc check --level 0` (the `Stop` hook) | every agent turn | no (the hook can send the agent back with the background level 1 answer, see above) |
 | 1, tests | `a2dlc check` | when the agent says "done" (it runs the command itself), then `a2dlc verify` at pre-push and `a2dlc check --base <ref> --require-signatures` in the PR check (`.github/workflows/a2dlc.yml`) | yes |
 
 Claude Code has no "done" event, so level 1 is not wired to a hook: ask the agent in the repo's `CLAUDE.md` to run

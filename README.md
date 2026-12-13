@@ -75,7 +75,7 @@ a2dlc check                      # exit 0 PASS · 1 FAIL · 2 INCONCLUSIVE
 
 ## How it works
 
-**1. Clean-room protocol orchestrator (`a2dlc run`, Stages −1 to 7)** — orchestrates isolated container roles across any LLM provider (`claude`, `gemini`, `openrouter`, `entropos`) so no single model sees the whole picture:
+**1. Clean-room protocol orchestrator (`a2dlc run`, Stages −1 to 7)** — orchestrates isolated container roles across LLM providers (`A2DLC_LLM` = `claude`, `gemini`, `acp` for any Agent Client Protocol agent such as OpenCode, `openrouter`, `entropos`) so no single model sees the whole picture:
 - **Stages 0–2 (Spec & Track Routing):** dual **Specifiers** ($\alpha \not\equiv \beta$) write the spec independently, an **Inquisitor** probes boundaries, **Z3** checks invariants for vacuity/contradiction (Stage 1.5), and the deterministic Track Router assigns `N=1` or `N=2`.
 - **Stage 3 (Clean-Room Build & Saboteur):** **Builders** implement against Tier 0 gates (declared repo tests, LCOV/XML coverage, complexity, CrossHair lemmas) with round-to-round candidate file anchoring (`feedback_work_files`), and a blind **Saboteur** attacks public signatures without ever seeing the implementation.
 - **Stages 4–5 (Proportional Differential & Mutation Verification):** Stage 4 reuses Stage 3 coverage (`diff_from_stage3`, `candidate_cached`) and applies guarded base stubs (`guard: true`) when extending prior `@a2dlc`-contracted files. Stage 5 runs diff-scoped mutation testing proportional to risk (`config.rung: "critical_code"` runs Stage 5 only when `critical_code` globs are touched).
@@ -87,11 +87,12 @@ Measured: a greenfield slice converges in **84–127 s** across 6–8 role conta
 - Python → [CrossHair](https://github.com/pschanely/CrossHair) symbolic execution (`diffbehavior`)
 - TypeScript → [fast-check](https://github.com/dubzzz/fast-check) property-based testing
 - PHP → [Eris](https://github.com/giorgiosironi/eris) property-based testing (image `a2dlc-engine-php:0.1`; top-level functions, static and instance methods, inputs from type hints)
-- Go / any CLI → black-box I/O oracle
+- Go → native engine (`engines/go`, image `a2dlc-engine-go:0.1`; `a2dlc install` does not add it, declare it under `engines` in `.a2dlc/config.json`)
+- Any CLI → black-box I/O oracle (`engines/blackbox`)
 
 Plus test gates: *no-op test* detection (passes on the base tree), coverage precondition on changed lines, dependency allowlist. Output is `.a2dlc/verdict.json`, hash-bound to the Git tree it judged.
 
-**3. Agent lifecycle hooks** — `PreToolUse` blocks edits to `protected_paths` and `git push --no-verify` *before* they run; the `Stop` / `AfterAgent` hook runs level 0 (`a2dlc check --level 0`) at the end of every turn: no test runs, it informs and never blocks, and it writes `.a2dlc/reports/level0.json`. Level 1 (`a2dlc check`, which runs the tests) is the gate: the agent runs it when it says "done", `pre-push` verifies its receipt (`a2dlc verify`, which runs no engine), and CI runs it on the PR. `pre-push` blocks a push only on evidence about the pushed tree: a `FAIL`, a waiver without a valid signed approval, a protected path without approval, `critical_code` left unjudged. A missing or stale receipt (its `tree_hash` is not the commit's tree), one based on commits that were not pushed, or an `INCONCLUSIVE` verdict only warns; `a2dlc verify --strict` blocks on all of them. Closing the authorship gap takes `a2dlc check --require-signatures` in CI over the same commit ([RFC-0001 §6.4.9](docs/A2-DLC_v3.5_protocol.md#649-what-a-receipt-does-not-claim), [SECURITY.md](SECURITY.md)).
+**3. Agent lifecycle hooks** — `PreToolUse` blocks edits to `protected_paths` and `git push --no-verify` *before* they run; the `Stop` / `AfterAgent` hook runs level 0 (`a2dlc check --level 0`) at the end of every turn: no test runs, it informs and never blocks, and it writes `.a2dlc/reports/level0.json`. On Claude Code's `Stop` it also starts a level 1 `check` in the background and, once that answer for the current tree is not a `PASS`, sends the agent back with the findings it can fix, once per tree and at most `agent_hook.max_blocks` times per session (`A2DLC_BACKGROUND=off` disables it). Level 1 (`a2dlc check`, which runs the tests) is the gate: the agent runs it when it says "done", `pre-push` verifies its receipt (`a2dlc verify`, which runs no engine), and CI runs it on the PR. `pre-push` blocks a push only on evidence about the pushed tree: a `FAIL`, a waiver without a valid signed approval, a protected path without approval, `critical_code` left unjudged. A missing or stale receipt (its `tree_hash` is not the commit's tree), one based on commits that were not pushed, or an `INCONCLUSIVE` verdict only warns; `a2dlc verify --strict` blocks on all of them. Closing the authorship gap takes `a2dlc check --require-signatures` in CI over the same commit ([RFC-0001 §6.4.9](docs/A2-DLC_v3.5_protocol.md#649-what-a-receipt-does-not-claim), [SECURITY.md](SECURITY.md)).
 
 **4. Intentional changes are signed, not argued** — the agent declares the change in `.a2dlc/waivers.json`; a human signs it with `a2dlc approve src/pricing.py::apply_discount --key ~/.ssh/id_ed25519`. Agents never hold the key. A behavior change the engines find in code your `.a2dlc/config.json` does not list under `critical_code` is only a note in the receipt, with its counterexample; on critical code it fails until signed ([docs/DIVERGENCE_NOTES.md](docs/DIVERGENCE_NOTES.md)).
 
@@ -107,7 +108,7 @@ Plus test gates: *no-op test* detection (passes on the base tree), coverage prec
 | **Gemini CLI / Antigravity** | `a2dlc install --agent gemini` | same + `.gemini/settings.json` (`PreToolUse` + `AfterAgent`) |
 | **Freehand** | `~/.freehand/config.json` (below) | `a2dlc hook freehand` as a `pre_bash` hook: the Golden Rules of the `PreToolUse` guard on shell commands |
 | **Codex / Cursor / Copilot** | `a2dlc install` + [`SKILL.md`](skills/a2dlc/SKILL.md) | `pre-push`; the agent runs `a2dlc check` per the skill |
-| **Any MCP client** | `"a2dlc": { "command": "a2dlc", "args": ["mcp"] }` | `a2dlc_status`, `a2dlc_check`, `a2dlc_verify`, `a2dlc_verify_run`, `a2dlc_run`, `a2dlc_plan_run`, `a2dlc_approve_pending`, `a2dlc_answer`, `a2dlc_format_report` |
+| **Any MCP client** | `"a2dlc": { "command": "a2dlc", "args": ["mcp"] }` | `a2dlc_status`, `a2dlc_check`, `a2dlc_verify`, `a2dlc_verify_run`, `a2dlc_doctor`, `a2dlc_intent_from_ticket`, `a2dlc_intent_from_signal`, `a2dlc_run`, `a2dlc_plan_run`, `a2dlc_approve_pending`, `a2dlc_answer`, `a2dlc_format_report` |
 | **Skill registries** | `npx skills add falsable/a2dlc` · `agy plugin install https://github.com/falsable/a2dlc` | bundled `SKILL.md` |
 
 Freehand ([microsoft/FreeHand](https://github.com/microsoft/FreeHand)) takes hooks only from the person's `~/.freehand/config.json`, never from a repository. Add `a2dlc hook freehand` as a `pre_bash` hook; it reads the event JSON from stdin, exits 2 with the reason on stderr to block `git push --no-verify` and shell writes to `.a2dlc/verdict.json`, `.a2dlc/verdict.sig` or the pre-push hooks (the same checks as Claude's `PreToolUse` on Bash), exits 0 otherwise, and allows everything in a repo without a2dlc config:
@@ -166,15 +167,24 @@ The AI-DLC column was read from the source code and docs of [awslabs/aidlc-workf
 | Command | Purpose |
 |---|---|
 | `a2dlc install [--agent claude] [--agent gemini]` | Config, `pre-push` hook, agent lifecycle hooks; when it finds a test runner (vitest, `node --test`, pytest, PHPUnit, or a `test` script) and the config has no `tests` section, it warns that changes to code no engine examines stay INCONCLUSIVE and prints a `tests` section to edit, with a `baseline_command` that runs the whole suite, without writing it (for PHPUnit it only warns: there is no `tests` stub); in a repo with `composer.json` or `.php` files it proposes the `php` engine |
-| `a2dlc check [--base <ref>] [--peer <ref>]` | Differential + test gates → `.a2dlc/verdict.json` |
+| `a2dlc check [--base <ref>] [--peer <ref>] [--level 0\|1] [--require-signatures] [--tests-overlay <dir>]` | Differential + test gates → `.a2dlc/verdict.json`. `--level 0` is the static level for every agent turn: it runs no test and never blocks. `--require-signatures` (CI) fails on a waiver without a valid signature |
 | `a2dlc verify [--commit HEAD] [--strict]` | The `pre-push`, with no engine and no Docker: blocks only on evidence about the pushed tree (a `FAIL`, an unsigned waiver of one, a protected path without approval, `critical_code` left unjudged); no receipt, a stale one or `INCONCLUSIVE` only warn, because on a repo with history "could not judge" is the normal case and a gate that blocks on it gets bypassed. `--strict`: receipt is `PASS`, matches `tree_hash`, waivers signed |
-| `a2dlc approve <file>::<symbol> --key <key>` | Sign an intentional behavior change (`ssh-keygen -Y`) |
+| `a2dlc approve <file>::<symbol> --key <key>` | Sign an intentional behavior change (`ssh-keygen -Y`). `approve --pending [--json] [--yes]` lists the waivers that wait for a signature and signs them with one unlock of the key; `approve --contract <path>` signs a slice contract for `run --accept-contract`. Run by a person, never by an agent |
+| `a2dlc authorize --target <file>::<symbol>... --decision <decision> --intent <file> --expires <RFC 3339> --key <key>` | Sign, before the code exists, that those targets may change (RFC-0007 Part B): a covered waiver then needs no approval until the date. Run by a person |
 | `a2dlc run --slice <id> --intent <file>` | Full Protocol Mode, Stages −1 to 7 |
-| `a2dlc plan propose\|import\|check\|run\|replan` | Feature plans (RFC-0008, Draft): a planner role or a Spec Kit / Task Master task list proposes slices, deterministic gates judge them, `plan run` runs them in dependency order, side by side when their files are disjoint, as many at once as the host and the Docker daemon hold ([docs/PLAN_MACHINE.md](docs/PLAN_MACHINE.md)) |
+| `a2dlc plan propose\|import\|check\|run\|replan\|approve` | Feature plans (RFC-0008, Draft): a planner role or a Spec Kit / Task Master task list proposes slices, deterministic gates judge them, `plan run` runs them in dependency order, side by side when their files are disjoint, as many at once as the host and the Docker daemon hold ([docs/PLAN_MACHINE.md](docs/PLAN_MACHINE.md)) |
 | `a2dlc verify-run --slice <id>` | Verify the hash-chained container ledger |
 | `a2dlc answer --slice <id> --probe <id> --choice alpha` | Answer a human probe and resume |
+| `a2dlc propose [--base <ref>] --out <empty dir outside the repo>` | The `propose_properties` role proposes properties for the change from the base to the working tree; the answer goes to `--out` and nothing is written into the repo |
 | `a2dlc propose --from-escalations --out <empty dir outside the repo>` | No role call: the counterexamples that earlier runs left in `.a2dlc/escalations.json` and `.a2dlc/run/*/escalations.json` become properties for the next intent, each with a probe (the arguments and the base's result), in `proposals.json` ([schema](contracts/proposals.schema.json)). Deduplicated by the hash of target, args and old output, against `.a2dlc/reports/proposals.jsonl`; a target waived with `enforce_new_behavior` is left out. It proposes only and never edits an intent. Implemented, not measured |
+| `a2dlc doctor [--json]` | Health check of the setup: pre-push hook binary, config version, engines declared vs detected, engine images, Docker, allowed signers. Repairs nothing; exit 1 on a blocking finding |
+| `a2dlc finding report\|list\|label` | What happened to each finding a check raised (`.a2dlc/reports/findings.jsonl`); never changes a verdict |
+| `a2dlc journal [--out <file>]` | The development journal as one HTML page for a person or an auditor, rendered from the repo's own files with no model |
+| `a2dlc hook <claude\|gemini\|freehand>` | Adapter that the agent's lifecycle hooks call (`install --agent` wires it) |
 | `a2dlc mcp` | Built-in MCP server (JSON-RPC 2.0 over stdio) |
+| `a2dlc version` | Print the version |
+
+Exit codes of every command: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#exit-codes).
 
 `a2dlc` (`cmd/a2dlc`) is both the clean-room protocol orchestrator (`a2dlc run`, Stages −1 to 7) and the differential verification gate (`a2dlc check` / `a2dlc verify`), governed by the JSON Schema contracts under `contracts/` and RFC-0001.
 
@@ -218,6 +228,8 @@ A2-DLC needs only the `a2dlc` binary, Git and Docker, and works with your existi
 - [Coverage matrix, stage reference, deviations & benchmarks](docs/COVERAGE_AND_BENCHMARKS.md)
 - [Agent skill](skills/a2dlc/SKILL.md) · [JSON Schema contracts](contracts)
 - [Quickstart example](examples/quickstart)
+- [`a2dlc run` state machine](docs/STATE_MACHINE.md) · [Plan machine](docs/PLAN_MACHINE.md)
+- [Claims and the gates that back them](docs/CLAIMS.md) · [Coverage notes](docs/COVERAGE_NOTES.md) · [Divergence notes](docs/DIVERGENCE_NOTES.md)
 
 ## Contributing
 
