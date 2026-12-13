@@ -143,7 +143,7 @@ Legend: ✅ implemented · 🟡 partial · ⬜ not yet.
 | Requirement | Status | In a2dlc |
 |---|---|---|
 | Extract changed functions from the git diff and compare `old(x) ≡ new(x)` on generated inputs | ✅ | `a2dlc check`. Each engine discovers its own targets: fast-check for TypeScript, CrossHair `diffbehavior` for Python. |
-| The gate is run by the harness, never declared by the agent | ✅ | `a2dlc hook claude\|gemini` (`PreToolUse` proactive guard + end-of-turn `Stop`/`AfterAgent` hooks), the `pre-push` hook, and CI as the authority. |
+| The gate is run by the harness, never declared by the agent | ✅ | `a2dlc hook claude\|gemini\|freehand` (`PreToolUse` proactive guard + end-of-turn `Stop`/`AfterAgent` hooks), the `pre-push` hook, and CI as the authority. |
 | Verdict JSON with three values, engine and search budget recorded | ✅ | `.a2dlc/verdict.json`, validated against `contracts/verdict.schema.json`. |
 | Verdict bound to the tree (`tree_hash`), stale before merge, no bypass flag | ✅ | `a2dlc verify` recomputes the tree and names the files that made the verdict stale. |
 | Intended behaviour changes recorded as versioned waivers | ✅ | `.a2dlc/waivers.json`, plus SSH-signed approvals, which go beyond the spec. |
@@ -258,7 +258,7 @@ gh release download v0.6.1 -R falsable/a2dlc -p 'a2dlc-linux-amd64' -p SHA256SUM
 sha256sum --ignore-missing -c SHA256SUMS && chmod +x a2dlc-linux-amd64
 ```
 
-Engine images are published with every release under `ghcr.io/falsable/a2dlc-engine-{ts,py,bb,bb-go}`. The
+Engine images are published with every release under `ghcr.io/falsable/a2dlc-engine-{ts,py,php,go,bb,bb-go}`. The
 release's `IMAGENES.txt` lists each one as `name@digest`; pin the digest, not the tag. To build them locally:
 
 ```sh
@@ -284,13 +284,13 @@ git push                          # pre-push runs `a2dlc verify`
 | `a2dlc run --slice <id> [--intent <file>] [--mode lite\|refactor\|greenfield\|brownfield_facade] [--base <ref>] [--max-cost-usd <n>] [--max-rounds <n>] [--max-inner <n>] [--max-spec-rounds <n>] [--z3-image <img>]` | Runs, or resumes, the protocol's state machine on a slice (Stages −1 to 7). `--intent` is the slice's intent (Stage 0). `--max-rounds` caps the Saboteur rounds in Stage 4 (`uncovered_change`) and in Stage 5 (surviving mutants), `--max-inner` the Tier 0 loop, `--max-cost-usd` the reported cost (CB-03); each one left out falls back to the intent's budget, then to the default (3, 5, no cap). The Stage 5 mutant cap has no flag: the intent's `budget.max_mutants` (unless `null`), then `mutation.max_mutants`, then 30. LLM roles come from `.a2dlc/roles.json` and run in their own containers; state and isolation ledger live in `.a2dlc/run/<slice>/`. See [The state machine](#the-state-machine-a2dlc-run). `--max-spec-rounds` caps the Specifier α/β and Inquisitor rounds of Stage 1 before the divergence escalates (2 by default). `--z3-image` is the Stage 1.5 satisfiability engine (`a2dlc-engine-z3:0.1` by default; empty leaves Z3 skipped). |
 | `a2dlc verify-run --slice <id>` | Recomputes the ledger's hash chain, checks that the ledger does not record less spend than `state.json` (a deleted or truncated ledger), that every authorization the run relied on is bound into the chain by an entry (and the reverse) and the artifacts of every stage that left one (done, escalated or failed); exits 0 if everything matches. |
 | `a2dlc approve <file>::<symbol> --key <key> [--principal <id>]` | Signs a waiver. |
-| `a2dlc hook claude\|gemini` | Agent lifecycle adapter (`PreToolUse` proactive guard + `Stop` / `AfterAgent` end-of-turn gate). |
+| `a2dlc hook claude\|gemini\|freehand` | Agent lifecycle adapter (`PreToolUse` proactive guard + `Stop` / `AfterAgent` end-of-turn gate; `freehand` answers its `pre_bash` event). |
 
 **Agent adapters.**
 - **Proactive guard (`PreToolUse`):** Intercepts tool calls before execution, blocking edits to `.a2dlc/` or `config.protected_paths` and the shell bypass `git push --no-verify` (commits are not a gate).
-- **Claude Code (`Stop`):** Runs level 0 (`check --level 0`) at the end of every turn. It runs no test and always exits 0; the one-line summary is a `systemMessage` for the person, and the agent reads `.a2dlc/reports/level0.json`.
-- **Gemini CLI (`AfterAgent`):** Same, answered with `{"decision":"allow"}`.
-- **Level 1 (`check`)** is the blocking gate, run by the agent when it says "done", by `pre-push` (`verify`) and by CI on the PR. `max_blocks` no longer applies to the end-of-turn hook.
+- **Claude Code (`Stop`):** Runs level 0 (`check --level 0`) at the end of every turn. It runs no test and always exits 0; the one-line summary is a `systemMessage` for the person, and the agent reads `.a2dlc/reports/level0.json`. It also starts a level 1 `check` in the background (`A2DLC_BACKGROUND=off` turns it off); once that answer for the current tree is not `PASS`, the hook answers `{"decision":"block"}` with the findings the agent can fix itself, once per tree and at most `agent_hook.max_blocks` times per session.
+- **Gemini CLI (`AfterAgent`):** Same, answered with `{"decision":"allow"}`; it starts the background check but never sends the agent back.
+- **Level 1 (`check`)** is the blocking gate, run by the agent when it says "done", by `pre-push` (`verify`) and by CI on the PR. `agent_hook.max_blocks` (4 by default) caps how many times the `Stop` hook sends one session back with the background answer.
 - Level 0 receipt (`.a2dlc/reports/level0.json`, `level: 0` in `verdict.schema.json`): verdict always INCONCLUSIVE; `static` lists changed sources and tests, the test functions the engine lists from the changed test files (and how many are new), changed sources that no changed test imports **directly** (a source reached through an unchanged module shows up as not imported: a hint, not a finding), and protected paths touched; `coverage` holds the changed lines the engine classified as defensive handlers or declaration-only code (`noted`) next to those left for the tests (`uncovered`); `timings` records its own cost.
 
 ## Configuration
