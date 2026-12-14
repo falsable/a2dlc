@@ -347,14 +347,12 @@ func (d DockerTests) runIn(ctx context.Context, t contract.TestsConfig, command 
 		// copied-in tree is root's inside the container and nothing of it comes back, so it runs as the image's user.
 		args = append(args, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
 	}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
+	envArgs, dropEnv, err := envFlags(env)
+	if err != nil {
+		return r, err
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		args = append(args, "-e", k+"="+env[k])
-	}
+	defer dropEnv()
+	args = append(args, envArgs...)
 	args = append(append(args, extra...), "--entrypoint", "sh")
 	var out bytes.Buffer
 	errRun := container{bin: bin, copyIn: d.CopyIn, flags: args, trees: trees, image: t.Image,
@@ -397,4 +395,45 @@ func tail(s string) string {
 		s = "…" + s[len(s)-600:]
 	}
 	return s
+}
+
+// envFlags gives env to docker through an --env-file, not as -e arguments: $A2DLC_TESTS lists every test of the base in
+// Stage -1, and past 32767 characters of command line Windows refuses to start docker at all. A value with a line break
+// cannot go in an env file and stays an -e argument. The caller removes the file with the func it gets.
+// shortcut: docker reads an env file line by line with a 64 KiB limit (measured: a 70000 character value is refused), about
+// 1750 test files of 37 characters; past that, write the list to /io and have the command read it from there.
+func envFlags(env map[string]string) ([]string, func(), error) {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var args []string
+	var lines strings.Builder
+	for _, k := range keys {
+		if strings.ContainsAny(env[k], "\r\n") {
+			args = append(args, "-e", k+"="+env[k])
+			continue
+		}
+		lines.WriteString(k + "=" + env[k] + "\n")
+	}
+	if lines.Len() == 0 {
+		return args, func() {}, nil
+	}
+	f, err := os.CreateTemp("", "a2dlc-env-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	name := f.Name()
+	drop := func() { os.Remove(name) }
+	if _, err := f.WriteString(lines.String()); err != nil {
+		f.Close()
+		drop()
+		return nil, nil, err
+	}
+	if err := f.Close(); err != nil {
+		drop()
+		return nil, nil, err
+	}
+	return append(args, "--env-file", name), drop, nil
 }
