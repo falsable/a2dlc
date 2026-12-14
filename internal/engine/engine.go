@@ -347,7 +347,7 @@ func (d DockerTests) runIn(ctx context.Context, t contract.TestsConfig, command 
 		// copied-in tree is root's inside the container and nothing of it comes back, so it runs as the image's user.
 		args = append(args, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
 	}
-	envArgs, dropEnv, err := envFlags(env)
+	envArgs, envPrefix, dropEnv, err := envFlags(env, io)
 	if err != nil {
 		return r, err
 	}
@@ -356,7 +356,7 @@ func (d DockerTests) runIn(ctx context.Context, t contract.TestsConfig, command 
 	args = append(append(args, extra...), "--entrypoint", "sh")
 	var out bytes.Buffer
 	errRun := container{bin: bin, copyIn: d.CopyIn, flags: args, trees: trees, image: t.Image,
-		cmd: []string{"-c", command}}.run(ctx, &out)
+		cmd: []string{"-c", envPrefix + command}}.run(ctx, &out)
 	r.Log = tail(out.String())
 	var ee *exec.ExitError
 	switch {
@@ -397,43 +397,59 @@ func tail(s string) string {
 	return s
 }
 
+// envFileMax is the longest value envFlags puts in the env file: docker reads that file line by line and refuses a line
+// past 64 KiB (measured: a 70000 character value is refused). envExportMax is the longest one the command's shell exports:
+// Linux refuses to start a program with one environment string past 128 KiB.
+const (
+	envFileMax   = 30000
+	envExportMax = 120000
+)
+
 // envFlags gives env to docker through an --env-file, not as -e arguments: $A2DLC_TESTS lists every test of the base in
 // Stage -1, and past 32767 characters of command line Windows refuses to start docker at all. A value with a line break
-// cannot go in an env file and stays an -e argument. The caller removes the file with the func it gets.
-// shortcut: docker reads an env file line by line with a 64 KiB limit (measured: a 70000 character value is refused), about
-// 1750 test files of 37 characters; past that, write the list to /io and have the command read it from there.
-func envFlags(env map[string]string) ([]string, func(), error) {
+// cannot go in an env file and stays an -e argument. A value past envFileMax goes to a file under io (the folder mounted
+// at /io) and the prefix it returns, put before the command, reads it back into the variable; past envExportMax the shell
+// has it and the programs it starts do not. The caller removes the env file with the func it gets.
+func envFlags(env map[string]string, io string) (args []string, prefix string, drop func(), err error) {
 	keys := make([]string, 0, len(env))
 	for k := range env {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	var args []string
 	var lines strings.Builder
 	for _, k := range keys {
-		if strings.ContainsAny(env[k], "\r\n") {
+		switch {
+		case len(env[k]) > envFileMax:
+			if err := os.WriteFile(filepath.Join(io, "env-"+k), []byte(env[k]), 0o644); err != nil {
+				return nil, "", nil, err
+			}
+			prefix += k + `="$(cat /io/env-` + k + `)"; `
+			if len(env[k]) <= envExportMax {
+				prefix += "export " + k + "; "
+			}
+		case strings.ContainsAny(env[k], "\r\n"):
 			args = append(args, "-e", k+"="+env[k])
-			continue
+		default:
+			lines.WriteString(k + "=" + env[k] + "\n")
 		}
-		lines.WriteString(k + "=" + env[k] + "\n")
 	}
 	if lines.Len() == 0 {
-		return args, func() {}, nil
+		return args, prefix, func() {}, nil
 	}
 	f, err := os.CreateTemp("", "a2dlc-env-*")
 	if err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	name := f.Name()
-	drop := func() { os.Remove(name) }
+	drop = func() { os.Remove(name) }
 	if _, err := f.WriteString(lines.String()); err != nil {
 		f.Close()
 		drop()
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	if err := f.Close(); err != nil {
 		drop()
-		return nil, nil, err
+		return nil, "", nil, err
 	}
-	return append(args, "--env-file", name), drop, nil
+	return append(args, "--env-file", name), prefix, drop, nil
 }
