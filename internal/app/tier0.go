@@ -356,13 +356,14 @@ func (a App) tier0Run(ctx context.Context, cfg contract.Config, baseSha, tree st
 		changed := unique(files)
 		in := gateInput{cfg: t, baseSha: baseSha, tree: tree, tests: selected, sources: changed, cov: cov}
 		env := envTests(selected, changed)
+		cmd := narrowTier0Command(t.Command, selected)
 		// Cache tests.command runs when the test image has a digest so Stage 4 gateNOP can reuse Tier 0's result on
 		// the same candidate tree, command, image digest, and referenced selection env vars (AGENTS.md C3).
 		if digest, err := a.imageDigest(ctx, t.Image); err == nil && digest != "" {
-			c, _, err := a.suite(ctx, in, t.Command, tree, digest, env)
+			c, _, err := a.suite(ctx, in, cmd, tree, digest, env)
 			return c, err
 		}
-		c, err := a.run(ctx, in, t.Command, tree, nil, nil, env)
+		c, err := a.run(ctx, in, cmd, tree, nil, nil, env)
 		if err == nil {
 			err = c.readable()
 		}
@@ -508,12 +509,13 @@ func (a App) selectFromImpactFile(tree string, changedTests, sources []string) [
 	}
 	var nested struct {
 		Always   []string            `json:"always"`
+		Map      map[string][]string `json:"map"`
 		ByFile   map[string][]string `json:"by_file"`
 		ByTarget map[string][]string `json:"by_target"`
 	}
 	flat := map[string][]string{}
 	_ = json.Unmarshal(raw, &nested)
-	if len(nested.ByFile) == 0 && len(nested.ByTarget) == 0 {
+	if len(nested.Map) == 0 && len(nested.ByFile) == 0 && len(nested.ByTarget) == 0 {
 		if err := json.Unmarshal(raw, &flat); err != nil {
 			return nil
 		}
@@ -529,8 +531,14 @@ func (a App) selectFromImpactFile(tree string, changedTests, sources []string) [
 	}
 	for _, src := range sources {
 		var mapped []string
+		mapped = append(mapped, nested.Map[src]...)
 		mapped = append(mapped, nested.ByFile[src]...)
 		mapped = append(mapped, flat[src]...)
+		for k, v := range nested.Map {
+			if strings.HasPrefix(k, src+"::") {
+				mapped = append(mapped, v...)
+			}
+		}
 		for k, v := range nested.ByTarget {
 			if strings.HasPrefix(k, src+"::") {
 				mapped = append(mapped, v...)
@@ -558,6 +566,64 @@ func (a App) selectFromImpactFile(tree string, changedTests, sources []string) [
 	}
 	sort.Strings(out)
 	return out
+}
+
+// narrowTier0Command narrows a whole-suite tests.command to the selected affected test files when the command has no
+// selector of its own ($A2DLC_TESTS / $A2DLC_CHANGED) and is a single recognized runner invocation (factory-5ae).
+// Unrecognized or compound shell commands are left unchanged so existing behavior is preserved.
+func narrowTier0Command(cmd string, selected []string) string {
+	if len(selected) == 0 {
+		return cmd
+	}
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" || strings.Contains(trimmed, "A2DLC_TESTS") || strings.Contains(trimmed, "A2DLC_CHANGED") {
+		return cmd
+	}
+	if strings.ContainsAny(trimmed, ";|\n") || strings.Contains(trimmed, "&&") || strings.Contains(trimmed, "||") {
+		return cmd
+	}
+	quoted := make([]string, 0, len(selected))
+	for _, f := range selected {
+		quoted = append(quoted, shellQuoteArg(f))
+	}
+	switch {
+	case strings.HasPrefix(trimmed, "pytest ") || trimmed == "pytest" ||
+		strings.Contains(trimmed, " -m pytest") || strings.HasPrefix(trimmed, "node --test"):
+		return trimmed + " " + strings.Join(quoted, " ")
+	case strings.HasPrefix(trimmed, "go test ") && strings.Contains(trimmed, "./..."):
+		pkgs := uniqueGoPackages(selected)
+		if len(pkgs) == 0 {
+			return cmd
+		}
+		return strings.Replace(trimmed, "./...", strings.Join(pkgs, " "), 1)
+	default:
+		return cmd
+	}
+}
+
+func shellQuoteArg(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t'\"\\$`!#&*()[]{}<>?;|") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
+func uniqueGoPackages(files []string) []string {
+	seen := map[string]bool{}
+	var pkgs []string
+	for _, f := range files {
+		dir := path.Dir(strings.ReplaceAll(f, "\\", "/"))
+		pkg := "./"
+		if dir != "." && dir != "" {
+			pkg = "./" + strings.TrimPrefix(dir, "./")
+		}
+		if !seen[pkg] {
+			seen[pkg] = true
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	sort.Strings(pkgs)
+	return pkgs
 }
 
 func (a App) selectFromDepsGraph(ctx context.Context, cfg contract.Config, baseSha, tree string,
