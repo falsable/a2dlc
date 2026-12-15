@@ -101,6 +101,16 @@ class Acp(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("A2DLC_LLM=acp needs A2DLC_ACP_AGENT", response["reason"])
 
+    def test_acp_agent_gets_the_proxy_route_when_the_proxy_holds_the_key(self):
+        url = "http://proxy:8080/r/openrouter/api/v1/chat/completions"
+        code, _, _, tmp = run_adapter("ok", {"A2DLC_EGRESS_CREDENTIAL_PROXY": "1", "A2DLC_OPENROUTER_URL": url})
+        self.assertEqual(code, 0)
+        base, key = json.loads((tmp / "argv.json.provider").read_text(encoding="utf-8"))
+        self.assertEqual(base, "http://proxy:8080/r/openrouter/api/v1")
+        self.assertTrue(key)  # a placeholder: the agent refuses to call without one
+        _, _, _, tmp = run_adapter("ok")
+        self.assertEqual(json.loads((tmp / "argv.json.provider").read_text(encoding="utf-8"))[0], None)
+
     def test_acp_uses_persistent_session_when_session_dir_present(self):
         with tempfile.TemporaryDirectory() as sdir:
             stale = Path(sdir) / "acp" / "home" / ".acpx" / "queues" / "dead.lock"

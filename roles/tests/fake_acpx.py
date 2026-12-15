@@ -43,6 +43,8 @@ def main() -> int:
     if os.environ.get("FAKE_ACPX_ARGV"):
         with open(os.environ["FAKE_ACPX_ARGV"] + ".home", "w", encoding="utf-8") as f:
             f.write(os.environ.get("HOME", ""))
+        with open(os.environ["FAKE_ACPX_ARGV"] + ".provider", "w", encoding="utf-8") as f:
+            json.dump([os.environ.get("A2DLC_OPENROUTER_BASE_URL"), os.environ.get("OPENROUTER_API_KEY")], f)
     prompt = sys.stdin.read()
     scenario = os.environ.get("FAKE_ACPX", "ok")
     emit({"jsonrpc": "2.0", "id": 2, "method": "session/prompt",
