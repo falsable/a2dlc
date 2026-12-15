@@ -101,8 +101,21 @@ class Acp(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("A2DLC_LLM=acp needs A2DLC_ACP_AGENT", response["reason"])
 
+    def test_acp_agent_gets_the_proxy_route_when_the_proxy_holds_the_key(self):
+        url = "http://proxy:8080/r/openrouter/api/v1/chat/completions"
+        code, _, _, tmp = run_adapter("ok", {"A2DLC_EGRESS_CREDENTIAL_PROXY": "1", "A2DLC_OPENROUTER_URL": url})
+        self.assertEqual(code, 0)
+        base, key = json.loads((tmp / "argv.json.provider").read_text(encoding="utf-8"))
+        self.assertEqual(base, "http://proxy:8080/r/openrouter/api/v1")
+        self.assertTrue(key)  # a placeholder: the agent refuses to call without one
+        _, _, _, tmp = run_adapter("ok")
+        self.assertEqual(json.loads((tmp / "argv.json.provider").read_text(encoding="utf-8"))[0], None)
+
     def test_acp_uses_persistent_session_when_session_dir_present(self):
         with tempfile.TemporaryDirectory() as sdir:
+            stale = Path(sdir) / "acp" / "home" / ".acpx" / "queues" / "dead.lock"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("{}", encoding="utf-8")
             code, _, _, tmp = run_adapter("ok", {"A2DLC_SESSION": sdir})
             self.assertEqual(code, 0)
             argv = json.loads((tmp / "argv.json").read_text(encoding="utf-8"))
@@ -115,6 +128,9 @@ class Acp(unittest.TestCase):
             self.assertEqual(ensure[-4:-1], ["sessions", "ensure", "--name"])
             self.assertEqual(ensure[-1], argv[argv.index("--session") + 1])
             self.assertIn("--agent", ensure)
+            # the agent's HOME is under the session folder, so its records outlive the container
+            self.assertEqual(Path((tmp / "argv.json.home").read_text(encoding="utf-8")), Path(sdir) / "acp" / "home")
+            self.assertFalse(stale.exists())  # a lock left by the round before would stop acpx
 
 
 if __name__ == "__main__":

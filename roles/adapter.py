@@ -494,7 +494,14 @@ def acp_session_args(req: dict) -> list[str] | None:
     if not root or not os.path.isdir(root):
         return None
     adir = Path(root, "acp")
-    adir.mkdir(parents=True, exist_ok=True)
+    # acpx keeps its session records under HOME (~/.acpx/sessions) and the agent keeps its own conversation store there
+    # too (OpenCode: ~/.local/share/opencode), so HOME moves to the session folder, which outlives the container.
+    home = adir / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    os.environ["HOME"] = str(home)  # call_cli and the cost reader (opencode_store) take HOME from os.environ
+    # the round before ran in a container that is gone: its queue lock names a dead pid, and acpx refuses to prompt past it
+    for lock in (home / ".acpx" / "queues").glob("*.lock"):
+        lock.unlink(missing_ok=True)
     sid = f"a2dlc-{req['run_id']}-{req.get('slice_id') or 'root'}-{req['role']}"
     (adir / f"{sid}.state").write_text(sid + "\n", encoding="utf-8")
     return ["prompt", "--session", sid, "--file", "-"]
@@ -1224,10 +1231,20 @@ def read_gemini(stdout: str, stderr: str, code: int) -> tuple[str, dict | None, 
     return doc["response"], cost, model
 
 
+def acp_proxy_env() -> None:
+    """The egress proxy holds the OpenRouter key and gives the role its URL for chat completions. An ACP agent calls
+    the provider itself, so it gets that URL as a base (A2DLC_OPENROUTER_BASE_URL, for the agent's own config) and a
+    placeholder key: the proxy sets the Authorization header."""
+    url = os.environ.get("A2DLC_OPENROUTER_URL", "").strip()
+    if os.environ.get("A2DLC_EGRESS_CREDENTIAL_PROXY") != "1" or not url:
+        return
+    os.environ["A2DLC_OPENROUTER_BASE_URL"] = url.removesuffix("/chat/completions")
+    os.environ.setdefault("OPENROUTER_API_KEY", "held-by-the-egress-proxy")
+
+
 def acp_ensure_session(base: list[str], sid: str) -> None:
     """`acpx prompt --session` exits with NO_SESSION unless the named session exists, so it is created (or found) first.
-    shortcut: acpx keeps its session records under HOME, which the container loses, so a later round starts a new
-    session; upgrade when acpx can keep them under A2DLC_SESSION."""
+    HOME is the session folder by now (acp_session_args), so a later round finds the session of the round before."""
     work = work_dir()
     try:
         p = subprocess.run(base + ["sessions", "ensure", "--name", sid], stdin=subprocess.DEVNULL, capture_output=True,
@@ -1518,6 +1535,7 @@ def run(req: dict, request_path: Path, out_dir: Path) -> dict:
         agent = os.environ.get("A2DLC_ACP_AGENT", "").strip()
         acp_tail = (builder and acp_session_args(req)) or ["exec", "--file", "-"]
         cmd = cmd[:-3] + ["--agent", agent]
+        acp_proxy_env()
         if acp_tail[0] == "prompt":
             acp_ensure_session(cmd, acp_tail[2])
         cmd += acp_tail
