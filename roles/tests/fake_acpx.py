@@ -10,7 +10,7 @@ FAKE_ACPX selects the scenario:
   store_cut  records three finished steps of USD 0.01 in an OpenCode-like sqlite under HOME, sends no usage_update and
              sleeps past the cap
   store_budget  the same, one step of USD 0.01 every 0.2 s, never ending its turn
-FAKE_ACPX_ARGV, if set, is a file where the fake writes its argv as JSON.
+FAKE_ACPX_ARGV, if set, is a file where the fake writes its argv as JSON (a `sessions ensure` call writes <file>.ensure).
 """
 from __future__ import annotations
 
@@ -35,6 +35,11 @@ def main() -> int:
     if os.environ.get("FAKE_ACPX_ARGV"):
         with open(os.environ["FAKE_ACPX_ARGV"], "w", encoding="utf-8") as f:
             json.dump(sys.argv[1:], f)
+    if "sessions" in sys.argv:  # `sessions ensure`: the real acpx creates the session and prints one JSON line
+        if os.environ.get("FAKE_ACPX_ARGV"):
+            with open(os.environ["FAKE_ACPX_ARGV"] + ".ensure", "w", encoding="utf-8") as f:
+                json.dump(sys.argv[1:], f)
+        return 0
     prompt = sys.stdin.read()
     scenario = os.environ.get("FAKE_ACPX", "ok")
     emit({"jsonrpc": "2.0", "id": 2, "method": "session/prompt",

@@ -1224,6 +1224,21 @@ def read_gemini(stdout: str, stderr: str, code: int) -> tuple[str, dict | None, 
     return doc["response"], cost, model
 
 
+def acp_ensure_session(base: list[str], sid: str) -> None:
+    """`acpx prompt --session` exits with NO_SESSION unless the named session exists, so it is created (or found) first.
+    shortcut: acpx keeps its session records under HOME, which the container loses, so a later round starts a new
+    session; upgrade when acpx can keep them under A2DLC_SESSION."""
+    work = work_dir()
+    try:
+        p = subprocess.run(base + ["sessions", "ensure", "--name", sid], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, encoding="utf-8", cwd=str(work) if work.is_dir() else None, env=os.environ.copy(),
+                           timeout=120)
+    except subprocess.TimeoutExpired:
+        raise Failure("acpx sessions ensure did not answer in 120 s") from None
+    if p.returncode != 0:
+        raise Failure(f"acpx sessions ensure exited with {p.returncode}: {(p.stderr or p.stdout).strip()[:500]}")
+
+
 def acp_budget() -> float | None:
     """A2DLC_BUDGET_USD as a positive number, or None (no budget stop)."""
     raw = os.environ.get("A2DLC_BUDGET_USD", "").strip()
@@ -1502,7 +1517,10 @@ def run(req: dict, request_path: Path, out_dir: Path) -> dict:
     elif llm == "acp":
         agent = os.environ.get("A2DLC_ACP_AGENT", "").strip()
         acp_tail = (builder and acp_session_args(req)) or ["exec", "--file", "-"]
-        cmd = cmd[:-3] + ["--agent", agent] + acp_tail
+        cmd = cmd[:-3] + ["--agent", agent]
+        if acp_tail[0] == "prompt":
+            acp_ensure_session(cmd, acp_tail[2])
+        cmd += acp_tail
     work = work_dir()
     without_tools = builder and llm in ("openrouter", "entropos")
     if without_tools and not work.is_dir():
