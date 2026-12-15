@@ -110,6 +110,11 @@ class Acp(unittest.TestCase):
             self.assertIn("--session", argv)
             self.assertNotIn("exec", argv)
             self.assertTrue(list((Path(sdir) / "acp").glob("*.state")))
+            # acpx refuses `prompt --session` for a session that was never created
+            ensure = json.loads((tmp / "argv.json.ensure").read_text(encoding="utf-8"))
+            self.assertEqual(ensure[-4:-1], ["sessions", "ensure", "--name"])
+            self.assertEqual(ensure[-1], argv[argv.index("--session") + 1])
+            self.assertIn("--agent", ensure)
 
 
 if __name__ == "__main__":
