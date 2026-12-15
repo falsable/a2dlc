@@ -494,7 +494,14 @@ def acp_session_args(req: dict) -> list[str] | None:
     if not root or not os.path.isdir(root):
         return None
     adir = Path(root, "acp")
-    adir.mkdir(parents=True, exist_ok=True)
+    # acpx keeps its session records under HOME (~/.acpx/sessions) and the agent keeps its own conversation store there
+    # too (OpenCode: ~/.local/share/opencode), so HOME moves to the session folder, which outlives the container.
+    home = adir / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    os.environ["HOME"] = str(home)  # call_cli and the cost reader (opencode_store) take HOME from os.environ
+    # the round before ran in a container that is gone: its queue lock names a dead pid, and acpx refuses to prompt past it
+    for lock in (home / ".acpx" / "queues").glob("*.lock"):
+        lock.unlink(missing_ok=True)
     sid = f"a2dlc-{req['run_id']}-{req.get('slice_id') or 'root'}-{req['role']}"
     (adir / f"{sid}.state").write_text(sid + "\n", encoding="utf-8")
     return ["prompt", "--session", sid, "--file", "-"]
@@ -1226,8 +1233,7 @@ def read_gemini(stdout: str, stderr: str, code: int) -> tuple[str, dict | None, 
 
 def acp_ensure_session(base: list[str], sid: str) -> None:
     """`acpx prompt --session` exits with NO_SESSION unless the named session exists, so it is created (or found) first.
-    shortcut: acpx keeps its session records under HOME, which the container loses, so a later round starts a new
-    session; upgrade when acpx can keep them under A2DLC_SESSION."""
+    HOME is the session folder by now (acp_session_args), so a later round finds the session of the round before."""
     work = work_dir()
     try:
         p = subprocess.run(base + ["sessions", "ensure", "--name", sid], stdin=subprocess.DEVNULL, capture_output=True,

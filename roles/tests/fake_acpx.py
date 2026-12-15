@@ -40,6 +40,9 @@ def main() -> int:
             with open(os.environ["FAKE_ACPX_ARGV"] + ".ensure", "w", encoding="utf-8") as f:
                 json.dump(sys.argv[1:], f)
         return 0
+    if os.environ.get("FAKE_ACPX_ARGV"):
+        with open(os.environ["FAKE_ACPX_ARGV"] + ".home", "w", encoding="utf-8") as f:
+            f.write(os.environ.get("HOME", ""))
     prompt = sys.stdin.read()
     scenario = os.environ.get("FAKE_ACPX", "ok")
     emit({"jsonrpc": "2.0", "id": 2, "method": "session/prompt",
