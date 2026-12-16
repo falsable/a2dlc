@@ -770,11 +770,12 @@ func keys(m map[string]junit.Case) []string {
 // suiteKey identifies a run of a test command by the content of the tree it ran on (suiteTree), not by the commit that
 // holds it: the tree the previous step's candidate left is the base of the next step whatever commits carry it. The image digest is
 // part of it: a tag that moved to another image is another environment, and a cached result from the old one must not stand
-// for the new one. The selection env vars ($A2DLC_TESTS, $A2DLC_CHANGED) are hashed independently and only when named by cmd,
+// for the new one. So are the time, memory and CPU limits: a test that passes with one limit can fail with another. The selection env vars ($A2DLC_TESTS, $A2DLC_CHANGED) are hashed independently and only when named by cmd,
 // so a command reading only $A2DLC_TESTS shares cache across callers with different $A2DLC_CHANGED values (AGENTS.md C3).
 func suiteKey(tree string, in gateInput, cmd, digest string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s", tree, in.cfg.Image, digest, cmd)
+	fmt.Fprintf(h, "\x00limits:%d %s %g", in.cfg.TimeoutS, in.cfg.Memory, in.cfg.CPUs)
 	if strings.Contains(cmd, "A2DLC_TESTS") {
 		fmt.Fprintf(h, "\x00tests:%s", strings.Join(in.tests, " "))
 	}
@@ -810,7 +811,7 @@ func (a App) suiteTree(treeish string) (string, error) {
 }
 
 // suite is the run of the baseline command on treeish (a commit or a tree): from the cache when the same tree content already
-// answered it with the same command and image, else by running it and keeping the answer. A hit on the candidate's tree gives
+// answered it with the same command, image and limits, else by running it and keeping the answer. A hit on the candidate's tree gives
 // its coverage again, so the check judges the same lines it would have judged after running. The re-runs that tell a flaky
 // test apart do not come here: each of those must run.
 func (a App) suite(ctx context.Context, in gateInput, cmd, treeish, digest string, env map[string]string) (run, bool, error) {

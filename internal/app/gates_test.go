@@ -908,6 +908,18 @@ func TestCacheKeyCarriesTheImageDigest(t *testing.T) {
 	}
 }
 
+// A result recorded under other limits does not stand for a run under these.
+func TestCacheKeyCarriesTheLimits(t *testing.T) {
+	seen := map[string]contract.TestsConfig{}
+	for _, cfg := range []contract.TestsConfig{{Image: "i"}, {Image: "i", TimeoutS: 60}, {Image: "i", Memory: "1g"}, {Image: "i", CPUs: 1}, {Image: "i", CPUs: 1.5}} {
+		key := suiteKey("t", gateInput{cfg: cfg}, "base", "d")
+		if other, ok := seen[key]; ok {
+			t.Fatalf("%+v and %+v share a key", cfg, other)
+		}
+		seen[key] = cfg
+	}
+}
+
 // The key names the content of the tree, not a commit, and the selection only when the command reads it: a baseline that
 // runs the whole suite is the same run whichever files changed, and one that names $A2DLC_TESTS is not.
 func TestSuiteKeyFollowsTheTreeAndOnlyTheSelectionTheCommandNames(t *testing.T) {
