@@ -6,7 +6,7 @@
 #   2. a turn the cap cuts after one step (MOCK_HANG): OpenCode sends no usage_update, so the USD 0.006 must come from
 #      the step OpenCode stored in its sqlite;
 #   3. the same hanging turn with A2DLC_BUDGET_USD=0.005: the budget stops it through that store, long before the cap.
-#   docker build -t a2dlc-roles:0.20 roles && bash e2e/opencode_acp_cost.sh
+#   docker build -t a2dlc-roles:0.21 roles && bash e2e/opencode_acp_cost.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
@@ -14,7 +14,7 @@ w() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi
 call() { # $1: extra env for the mock and the adapter, as VAR=value words
   MSYS_NO_PATHCONV=1 docker run --rm --network none \
     -v "$(w "$here/testdata/opencode-mock"):/mock:ro" -v "$(w "$repo/contracts/examples/valid"):/examples:ro" \
-    --entrypoint bash "${ROLES_IMAGE:-a2dlc-roles:0.20}" -c "export $1
+    --entrypoint bash "${ROLES_IMAGE:-a2dlc-roles:0.21}" -c "export $1
 export HOME=/tmp/home; mkdir -p \$HOME
 "'python3 /mock/mock.py 2>/dev/null & sleep 1
 mkdir -p /in /out /work && cp /examples/role-request__builder.json /in/request.json && echo "x = 1" > /work/a.py

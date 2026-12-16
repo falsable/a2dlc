@@ -720,7 +720,7 @@ that `roles.json` can name a real image instead of a placeholder.
 **Build it.**
 
 ```sh
-docker build -t a2dlc-roles:0.20 roles
+docker build -t a2dlc-roles:0.21 roles
 ```
 
 `roles/Dockerfile` starts from `node:22-slim`, adds `python3`, and installs three CLIs and the ACP client from `roles/cli/package-lock.json`
@@ -730,14 +730,14 @@ digest of every launch. The image sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` 
 with `--output-format stream-json --verbose` and keeps its event stream in `/out/stream.jsonl` (also when the call is cut
 at its cap). The egress proxy the launcher puts next to a `provider` role is a separate image,
 `a2dlc-egress-proxy:0.1`, built with `docker build -t a2dlc-egress-proxy:0.1 roles/egress-proxy` (the launcher names that
-tag, resolves it to its digest before each launch and records the digest in the ledger entry). The current tags are `a2dlc-roles:0.20` (the version in `roles/Dockerfile`) and
+tag, resolves it to its digest before each launch and records the digest in the ledger entry). The current tags are `a2dlc-roles:0.21` (the version in `roles/Dockerfile`) and
 `a2dlc-engine-py:0.15` (the tag `a2dlc install` writes into the config).
 
 **Write `.a2dlc/roles.json`.**
 
 ```json
 {"schema_version": 1, "roles": {
-  "saboteur": {"family": "gemini", "image": "a2dlc-roles:0.20", "argv": ["python3", "/a2dlc/adapter.py"],
+  "saboteur": {"family": "gemini", "image": "a2dlc-roles:0.21", "argv": ["python3", "/a2dlc/adapter.py"],
                "network": "provider", "egress_allow": ["generativelanguage.googleapis.com"],
                "env": {"A2DLC_LLM": "gemini"}, "env_file": "C:/Users/me/.config/a2dlc/gemini.env",
                "timeout_s": 900, "retries": 1}}}
@@ -798,6 +798,12 @@ tag, resolves it to its digest before each launch and records the digest in the 
      CLI's documented JSON has token stats but no cost, so `cost` is `null`.
    - ACP (`A2DLC_LLM=acp`): `acpx --format json --json-strict exec --file -`, with `--approve-all` for builders and
      `--deny-all` for the other roles, the agent named by `A2DLC_ACP_AGENT`.
+   - Tools: `A2DLC_TOOLS` (`Read,Edit,Write,Glob,Grep,Bash`) is the closed list of what a builder may use, the other roles
+     get none, and `A2DLC_DENY_TOOLS` (`WebSearch,WebFetch`) is what the role must not have. Claude gets `--tools`,
+     `--disallowedTools` and `--strict-mcp-config`; Gemini, also over ACP, an admin policy; OpenCode over ACP, the
+     permissions of an agent made for the call. A list the agent cannot be held to is an `error` before the CLI starts: any
+     other ACP agent, a tool with no known equivalent, or `Edit` without `Write` in OpenCode, which has one permission for
+     both. Without the two variables each agent keeps its own set. `bash e2e/role_tools.sh` checks it with the real CLIs.
 5. Writes `/out/response.json` (schema `role-response`). The Saboteur's files go to `/out/tests/<path>` and the adapter
    fills `payload.test_files` with the sha256 of what it wrote; every other role's files go to `/out/files/<path>`.
    A path that is absolute, has `..` or a backslash is an `error`.

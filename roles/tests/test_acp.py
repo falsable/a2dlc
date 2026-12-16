@@ -58,6 +58,12 @@ class Acp(unittest.TestCase):
         self.assertEqual(argv, ["--format", "json", "--json-strict", "--approve-all", "--non-interactive-permissions", "fail",
                                 "--model", "fake-model", "--agent", "gemini --experimental-acp", "exec", "--file", "-"])
 
+    def test_an_agent_that_cannot_be_held_to_the_tool_list_never_runs(self):
+        code, _, response, tmp = run_adapter("ok", {"A2DLC_TOOLS": "Read", "A2DLC_ACP_AGENT": "codex-acp"})
+        self.assertEqual((code, response["status"]), (1, "error"))
+        self.assertIn("cannot be held to the role's tool list", response["reason"])
+        self.assertFalse((tmp / "argv.json").exists())
+
     def test_no_usd_in_the_stream_means_no_cost(self):
         code, _, response, _ = run_adapter("no_cost")
         self.assertEqual(code, 0)

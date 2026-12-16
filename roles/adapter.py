@@ -45,6 +45,12 @@ Optional variables (roles.<role>.env can set them):
   A2DLC_BUDGET_USD      with acp: the call is stopped once the cost the agent reports reaches this many USD. The stop
                         is soft (the overshoot is at most one model response) and the reason says so. claude has its
                         own hard cap (--max-budget-usd in A2DLC_LLM_CMD).
+  A2DLC_TOOLS           comma-separated: the only tools a builder may have, by Claude Code's names (Read, Edit, Write, Glob,
+                        Grep, Bash, WebFetch, WebSearch); any other role gets none. Without it, the agent's own set. claude
+                        takes it as --tools, gemini as an admin policy, OpenCode (over acp) as the permissions of an agent
+                        made for the call. Any other acp agent, or a name the agent has no equivalent of, is an error
+                        before the CLI starts: the call never runs with more tools than the list.
+  A2DLC_DENY_TOOLS      comma-separated: tools the role must not have, with or without A2DLC_TOOLS. It wins over A2DLC_TOOLS.
   A2DLC_ROLE_PLUGIN_DIR plugin directory passed via --plugin-dir to Claude builders (default plugin/ next to this file).
   A2DLC_NO_ROLE_PLUGIN  set to 1 to skip loading the built-in role guard plugin for Claude builders (HARNESS_OFF=1 also skips it).
 
@@ -88,6 +94,15 @@ BUILDER_PREFIX = "builder_"
 PROPOSE_ROLE = "propose_properties"
 PLANNER_ROLE = "planner"
 CLAUDE_BUILDER_TOOLS = "Read,Edit,Write,Glob,Grep,Bash"
+# A2DLC_TOOLS and A2DLC_DENY_TOOLS name tools as Claude Code does. These are the same tools in the other agents: gemini-cli
+# 0.64.0 (docs/reference/tools.md) and the permission keys of OpenCode 1.19.5, where edit covers its edit and write tools.
+TOOL_NAMES = {
+    "gemini": {"Read": "read_file", "Edit": "replace", "Write": "write_file", "Glob": "glob", "Grep": "grep_search",
+               "Bash": "run_shell_command", "WebFetch": "web_fetch", "WebSearch": "google_web_search"},
+    "opencode": {"Read": "read", "Edit": "edit", "Write": "edit", "Glob": "glob", "Grep": "grep", "Bash": "bash",
+                 "WebFetch": "webfetch", "WebSearch": "websearch"},
+}
+GEMINI_SYSTEM_POLICIES = "/etc/gemini-cli/policies"
 GEMINI_STDIN_PROMPT = "Follow the instructions and inputs you receive on stdin and answer with the requested JSON object."
 DEFAULT_ENGINE_LANGUAGE = "python"
 # The prompts show probe expressions and postcondition asserts in Python (the engine of the repo today). The core sends
@@ -412,9 +427,79 @@ def build_resumed_prompt(role: str, request_text: str, feedback_work: list[tuple
 # ---------- agent CLI ----------
 
 
+def tool_bounds(builder: bool) -> tuple[list[str] | None, list[str]]:
+    """The role's tool list, None when A2DLC_TOOLS gives none, and the tools it must not have (A2DLC_DENY_TOOLS)."""
+    allow, deny = ([t.strip() for t in os.environ.get(v, "").split(",") if t.strip()] for v in ("A2DLC_TOOLS", "A2DLC_DENY_TOOLS"))
+    if not allow:
+        return None, deny
+    return [t for t in allow if builder and t not in deny], deny
+
+
+def native_tools(agent: str, allow: list[str] | None, deny: list[str]) -> tuple[list[str] | None, list[str]]:
+    """tool_bounds in the agent's own names. A list the agent cannot be held to exactly is an error."""
+    names = TOOL_NAMES[agent]
+    unknown = [t for t in (deny if allow is None else allow) if t not in names]
+    if unknown:
+        raise Failure(f"{agent} cannot be held to the role's tool list: it has no known equivalent of {', '.join(unknown)}")
+    allowed = None if allow is None else sorted({names[t] for t in allow})
+    wider = [t for t in names if allowed and names[t] in allowed and t not in allow]
+    if wider:
+        raise Failure(f"{agent} cannot be held to the role's tool list: what it allows for the list also gives it {', '.join(wider)}")
+    return allowed, sorted({names[t] for t in deny if t in names})
+
+
+def gemini_tool_args(allow: list[str] | None, deny: list[str]) -> list[str]:
+    """gemini's flags for the role's tool list: an admin policy, the tier that settings and policies of /work and HOME cannot
+    override. A tool it denies is not offered to the model."""
+    if allow is None and not deny:
+        return []
+    allowed, denied = native_tools("gemini", allow, deny)
+    if any(Path(GEMINI_SYSTEM_POLICIES).glob("*.toml")):
+        raise Failure(f"gemini cannot be held to the role's tool list: it ignores --admin-policy when {GEMINI_SYSTEM_POLICIES} has policies")
+    rules = [(denied, "deny")] if allowed is None else [("*", "deny"), *([(allowed, "allow")] if allowed else [])]
+    policy = "".join(f'[[rule]]\ntoolName = {json.dumps(tools)}\ndecision = "{decision}"\npriority = {priority}\n\n'
+                     for priority, (tools, decision) in enumerate(rules, 1))
+    # One path for every round: gemini runs with all its tools, and says nothing, when the file is missing, and acpx keeps the
+    # agent's command, this path in it, with the session of the earlier rounds.
+    path = Path(tempfile.gettempdir(), "a2dlc-tools.toml")
+    path.write_text(policy, encoding="utf-8")
+    return ["--admin-policy", str(path)]
+
+
+def opencode_tool_config(allow: list[str] | None, deny: list[str]) -> str:
+    """OPENCODE_CONFIG_CONTENT for the role's tool list: the default agent of this call, with a name no other config can know.
+    OpenCode merges the config files of /work and HOME key by key, and a key they set for an agent it knows (build) stays."""
+    allowed, denied = native_tools("opencode", allow, deny)
+    if allowed is None:
+        rules = {"task": "deny"}  # a subagent has permissions of its own
+    else:
+        # the last two are not tools: they ask, and acpx answers, as without a list
+        rules = {"*": "deny", **dict.fromkeys(allowed, "allow"), "external_directory": "ask", "doom_loop": "ask"}
+    rules.update(dict.fromkeys(denied, "deny"))
+    name = f"a2dlc-{uuid.uuid4().hex}"
+    return json.dumps({"default_agent": name, "agent": {name: {"mode": "primary", "permission": rules}}})
+
+
+def bounded_acp_agent(agent: str, allow: list[str] | None, deny: list[str]) -> str:
+    """The agent's command, held to the role's tool list by the agent's own settings. acpx has no setting for it: its
+    --allowed-tools goes to the agent's adapter, and claude's reads it as tools that need no approval."""
+    if allow is None and not deny:
+        return agent
+    name = posixpath.basename((shlex.split(agent) or [""])[0])
+    if name == "gemini":
+        return shlex.join([*shlex.split(agent), *gemini_tool_args(allow, deny)])
+    if name == "opencode":
+        if os.environ.get("OPENCODE_CONFIG_CONTENT", "").strip():
+            raise Failure("opencode cannot be held to the role's tool list: OPENCODE_CONFIG_CONTENT, which would carry it, is already set")
+        os.environ["OPENCODE_CONFIG_CONTENT"] = opencode_tool_config(allow, deny)  # acpx passes its environment to the agent
+        return agent
+    raise Failure(f"the acp agent {name!r} cannot be held to the role's tool list: only gemini and opencode can")
+
+
 def cli_command(llm: str, builder: bool) -> list[str]:
     model = os.environ.get("A2DLC_MODEL", "").strip()
     override = os.environ.get("A2DLC_LLM_CMD", "").strip()
+    allow, deny = tool_bounds(builder)
     if llm == "claude":
         # -p reads the prompt from stdin (an argument cannot exceed 128 KB on Linux); --no-session-persistence: nothing on disk.
         # stream-json (it needs --verbose) writes one event per line as the call goes: a call that is cut off still leaves
@@ -426,9 +511,16 @@ def cli_command(llm: str, builder: bool) -> list[str]:
         if builder:
             # acceptEdits: edits in /work without asking; --allowedTools opens what is needed to run tests. It runs as
             # root inside the container, where bypassPermissions is not valid.
-            cmd += ["--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_BUILDER_TOOLS]
-        else:
+            cmd += ["--permission-mode", "acceptEdits", "--allowedTools", ",".join(allow) if allow else CLAUDE_BUILDER_TOOLS]
+        if allow is not None:
+            # claude adds repeated --tools lists together, and --tools does not cover the tools of MCP servers
+            if any(w.split("=")[0] in ("--tools", "--mcp-config") for w in cmd):
+                raise Failure("A2DLC_TOOLS and A2DLC_LLM_CMD both give claude tools: take --tools and --mcp-config out of A2DLC_LLM_CMD")
+            cmd += ["--strict-mcp-config", "--tools", ",".join(allow)]
+        elif not builder:
             cmd += ["--tools", ""]  # the other roles only answer: no tools
+        if deny:
+            cmd += ["--disallowedTools", ",".join(deny)]
         return cmd
     if llm == "gemini":
         # -p requires a value and "is appended to the stdin input": the real prompt travels through stdin.
@@ -437,7 +529,7 @@ def cli_command(llm: str, builder: bool) -> list[str]:
             cmd += ["-m", model]
         if builder:
             cmd += ["--approval-mode", "yolo"]
-        return cmd
+        return cmd + gemini_tool_args(allow, deny)
     if llm == "acp":
         agent = os.environ.get("A2DLC_ACP_AGENT", "").strip()
         if not agent:
@@ -1532,7 +1624,7 @@ def run(req: dict, request_path: Path, out_dir: Path) -> dict:
     elif builder and llm == "gemini":
         cmd += gemini_session_args(req)
     elif llm == "acp":
-        agent = os.environ.get("A2DLC_ACP_AGENT", "").strip()
+        agent = bounded_acp_agent(os.environ.get("A2DLC_ACP_AGENT", "").strip(), *tool_bounds(builder))
         acp_tail = (builder and acp_session_args(req)) or ["exec", "--file", "-"]
         cmd = cmd[:-3] + ["--agent", agent]
         acp_proxy_env()
