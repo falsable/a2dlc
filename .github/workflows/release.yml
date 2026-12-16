@@ -24,6 +24,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
+          check-latest: true # the runner's cached patch release can have a known vulnerability
           cache: false
       - name: vet and tests
         run: go vet ./... && go test -count=1 ./...
