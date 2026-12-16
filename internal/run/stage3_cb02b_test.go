@@ -61,12 +61,17 @@ func TestCB02bTierUpResolvesAndContinues(t *testing.T) {
 	a, dir, _ := repoBuilder(t)
 	write(t, dir, ".a2dlc/roles.json", rolesWithTierUp)
 	var requests []contract.BuilderRequest
-	launcherFake := &fakeLauncher{script: fakeBuilder(t, &requests, func(pl contract.BuilderRequest) map[string]string {
+	var sessions []string
+	inner := fakeBuilder(t, &requests, func(pl contract.BuilderRequest) map[string]string {
 		if pl.Round < 3 {
 			return alwaysBroken(pl)
 		}
 		return map[string]string{"src/f.py": fixed}
-	})}
+	})
+	launcherFake := &fakeLauncher{script: func(s LaunchSpec) (*contract.RoleResponse, int, bool) {
+		sessions = append(sessions, filepath.Base(s.SessionDir))
+		return inner(s)
+	}}
 	st, err := Run(context.Background(), a, launcherFake, Options{Slice: "cb2b-ok", MaxInner: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +84,10 @@ func TestCB02bTierUpResolvesAndContinues(t *testing.T) {
 	// the extra round carries the last feedback, and the limit the round states: 3 of 3
 	if len(requests) != 3 || requests[2].Round != 3 || requests[2].MaxRounds != 3 || requests[2].Tier0Feedback == nil {
 		t.Fatalf("%+v", requests)
+	}
+	// the stronger model starts a conversation of its own: resuming the first one's, it would get no instructions
+	if strings.Join(sessions, " ") != "builder_primary builder_primary builder_primary-tier_up" {
+		t.Fatalf("sessions %q", sessions)
 	}
 	var lg contract.RunLedger
 	readJSONTest(t, filepath.Join(dir, ".a2dlc/run/cb2b-ok", "ledger.json"), &lg)

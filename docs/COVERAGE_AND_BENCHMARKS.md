@@ -781,6 +781,7 @@ tag, resolves it to its digest before each launch and records the digest in the 
   because green visible tests do not say the task is done: in two measured feature tasks a first round cut at its cap
   passed the visible suite and failed 6 of 100 and 13 of 103 hidden tests. Only the last round's unanswered tree is taken
   as is. Each builder's session lives in `/session`, so the next round resumes it instead of reading the repository again.
+  The `tier_up` round has a session of its own: it is another model, and a resumed round is sent no instructions.
 
 **What the adapter does** (`roles/adapter.py`, Python standard library only):
 

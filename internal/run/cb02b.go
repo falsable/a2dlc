@@ -117,7 +117,7 @@ func (m *Machine) invokeRole(ctx context.Context, role string, cfg *contract.Rol
 	if cfg == nil {
 		return m.Invoke(ctx, role, stage, pl, work)
 	}
-	return m.invokeWith(ctx, role, *cfg, stage, pl, work)
+	return m.invokeWith(ctx, role, *cfg, role+"-tier_up", stage, pl, work)
 }
 
 // validateRoleConfig is what readRoles requires of a role and of its tier_up: argv and a valid image.

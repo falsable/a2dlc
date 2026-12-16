@@ -29,7 +29,7 @@ func (m *Machine) Invoke(ctx context.Context, role, stage string, payload any, w
 	if !ok {
 		return Invocation{}, fmt.Errorf("role %s is not configured in %s", role, pathRoles)
 	}
-	return m.invokeWith(ctx, role, r, stage, payload, workdir)
+	return m.invokeWith(ctx, role, r, role, stage, payload, workdir)
 }
 
 // copyIntegrationContracts puts the contracts that config.integration declares into the input folder of a specifier, each
@@ -72,7 +72,10 @@ func (m *Machine) copyIntegrationContracts(role, in string) error {
 
 // invokeWith launches the role with configuration r: the one from roles.json, or the tier_up one when Stage 3 exhausts
 // the builder (CB-02b). The role's name does not change: the ledger, /in and the artifact policy stay the builder's.
-func (m *Machine) invokeWith(ctx context.Context, role string, r contract.Role, stage string, payload any, workdir string) (Invocation, error) {
+// sessionName is the folder of the conversation a builder resumes: the tier_up has its own, because a resumed round gets no
+// instructions and this one is another model, with a prompt and a paradigm of its own. What it needs from the earlier rounds
+// is in /work and in the Tier 0 feedback.
+func (m *Machine) invokeWith(ctx context.Context, role string, r contract.Role, sessionName, stage string, payload any, workdir string) (Invocation, error) {
 	var invocation Invocation
 	if WithWorkdir(role) != (workdir != "") {
 		return invocation, fmt.Errorf("role %s: workdir %q contradicts the policy", role, workdir)
@@ -121,7 +124,7 @@ func (m *Machine) invokeWith(ctx context.Context, role string, r contract.Role, 
 			w := "/work"
 			wd = &w
 			// one per builder and run: the other builder's session would show it this builder's work (§3)
-			session = filepath.Join(m.dir, "sessions", role)
+			session = filepath.Join(m.dir, "sessions", sessionName)
 			if err := os.MkdirAll(session, 0o755); err != nil {
 				return invocation, err
 			}
