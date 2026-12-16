@@ -731,7 +731,7 @@ network is used only while building. Raising a version is an image change like a
 digest of every launch. The image sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` for every role, and the adapter runs `claude`
 with `--output-format stream-json --verbose` and keeps its event stream in `/out/stream.jsonl` (also when the call is cut
 at its cap). The egress proxy the launcher puts next to a `provider` role is a separate image,
-`a2dlc-egress-proxy:0.2`, built with `docker build -t a2dlc-egress-proxy:0.2 roles/egress-proxy` (the launcher names that
+`a2dlc-egress-proxy:0.3`, built with `docker build -t a2dlc-egress-proxy:0.3 roles/egress-proxy` (the launcher names that
 tag, resolves it to its digest before each launch and records the digest in the ledger entry). The current tags are `a2dlc-roles:0.21` (the version in `roles/Dockerfile`) and
 `a2dlc-engine-py:0.15` (the tag `a2dlc install` writes into the config).
 

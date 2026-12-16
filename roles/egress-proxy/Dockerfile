@@ -2,7 +2,7 @@
 # per-run internal network next to the role, with its allowlist in A2DLC_EGRESS_ALLOW; the proxy also joins a per-run
 # network with a route out, so it is the only way out and no other container shares that network. It tunnels CONNECT to
 # allowlisted hosts, except one whose credential it holds (A2DLC_EGRESS_ROUTES): that host is reached through its route.
-#   docker build -t a2dlc-egress-proxy:0.2 roles/egress-proxy
+#   docker build -t a2dlc-egress-proxy:0.3 roles/egress-proxy
 FROM golang:1.23-bookworm AS build
 WORKDIR /src
 COPY . .

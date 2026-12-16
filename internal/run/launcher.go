@@ -70,7 +70,7 @@ const (
 // EgressProxyImage is the allowlist proxy built from roles/egress-proxy. Its tag is a version, the one the README
 // documents; a change of the proxy's code raises it. The launcher resolves it to a digest before each launch and the
 // ledger records that digest, so the tag can move without a run losing track of which proxy it used.
-const EgressProxyImage = "a2dlc-egress-proxy:0.2"
+const EgressProxyImage = "a2dlc-egress-proxy:0.3"
 
 // egressPort is where the proxy listens, and egressProxyBin is its binary inside the image.
 const (

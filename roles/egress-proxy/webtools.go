@@ -26,8 +26,15 @@ var serverTools = struct{ typePrefix, toolKey, bodyKey map[string]string }{
 	// key of an entry of "tools" (Gemini), in fieldName's form
 	toolKey: map[string]string{"googlesearch": "WebSearch", "googlesearchretrieval": "WebSearch", "urlcontext": "WebFetch"},
 	// key at any other level, in fieldName's form
-	bodyKey: map[string]string{"websearchoptions": "WebSearch", "mcpservers": anyWebTool},
+	// (preset is what the account saved at OpenRouter, its tools included; networkpolicy opens the network of a shell that
+	// OpenAI hosts, which has none without it)
+	bodyKey: map[string]string{"websearchoptions": "WebSearch", "mcpservers": anyWebTool, "preset": anyWebTool, "networkpolicy": anyWebTool},
 }
+
+// webModels are the models that read the web with no tool in the request, told by a part of their name: the suffix and the
+// saved presets of OpenRouter, the search models of OpenAI and Perplexity, and the research ones.
+var webModels = map[string]string{":online": "WebSearch", "@preset/": anyWebTool, "-search-preview": "WebSearch",
+	"-search-api": "WebSearch", "perplexity/sonar": "WebSearch", "deep-research": anyWebTool}
 
 // freeForm are the values a provider passes along without reading them as request fields: JSON schemas, a tool's
 // arguments and its result. The key is "parent.key", or the key alone, in fieldName's form.
@@ -68,10 +75,12 @@ func (rt Route) serverTool(dec *json.Decoder, parent, key string) (string, error
 			}
 		case parent == "plugins" && key == "id" && v == "web" && rt.denies("WebSearch"):
 			return "web plugin", nil
-		case (key == "model" || key == "models") && strings.Contains(v, ":online") && rt.denies("WebSearch"):
-			return ":online model", nil
-		case key == "agent" && strings.Contains(v, "deep-research") && rt.denies(anyWebTool): // it searches with no tool in the request
-			return "deep-research agent", nil
+		case key == "model" || key == "models" || key == "agent":
+			for part, tool := range webModels {
+				if strings.Contains(strings.ToLower(v), part) && rt.denies(tool) {
+					return "a model that reads the web (" + part + ")", nil
+				}
+			}
 		}
 	case json.Delim:
 		for dec.More() {
