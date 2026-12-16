@@ -606,14 +606,18 @@ type providerCredSpec struct {
 	urlSuffix string
 }
 
+const claudeOAuthToken = "CLAUDE_CODE_OAUTH_TOKEN"
+
 var providerCredSpecs = map[string]providerCredSpec{
 	"ANTHROPIC_API_KEY":    {route: "anthropic", host: "api.anthropic.com", target: "https://api.anthropic.com", header: "x-api-key", urlEnv: "ANTHROPIC_BASE_URL"},
 	"ANTHROPIC_AUTH_TOKEN": {route: "anthropic", host: "api.anthropic.com", target: "https://api.anthropic.com", header: "Authorization", prefix: "Bearer ", urlEnv: "ANTHROPIC_BASE_URL"},
-	"OPENROUTER_API_KEY":   {route: "openrouter", host: "openrouter.ai", target: "https://openrouter.ai", header: "Authorization", prefix: "Bearer ", urlEnv: "A2DLC_OPENROUTER_URL", urlSuffix: "/api/v1/chat/completions"},
-	"ENTROPOS_API_KEY":     {route: "entropos", host: "host.docker.internal", target: "http://host.docker.internal:3000", header: "Authorization", prefix: "Bearer ", allowHTTP: true, urlEnv: "A2DLC_ENTROPOS_URL", urlSuffix: "/v1/chat/completions"},
-	"GEMINI_API_KEY":       {route: "gemini", host: "generativelanguage.googleapis.com", target: "https://generativelanguage.googleapis.com", header: "x-goog-api-key", urlEnv: "GOOGLE_GEMINI_BASE_URL"},
-	"GOOGLE_API_KEY":       {route: "gemini", host: "generativelanguage.googleapis.com", target: "https://generativelanguage.googleapis.com", header: "x-goog-api-key", urlEnv: "GOOGLE_GEMINI_BASE_URL"},
-	"OPENAI_API_KEY":       {route: "openai", host: "api.openai.com", target: "https://api.openai.com", header: "Authorization", prefix: "Bearer ", urlEnv: "OPENAI_BASE_URL", urlSuffix: "/v1"},
+	// the subscription token of `claude setup-token`: the CLI sends it to ANTHROPIC_BASE_URL as it does a key
+	claudeOAuthToken:     {route: "anthropic", host: "api.anthropic.com", target: "https://api.anthropic.com", header: "Authorization", prefix: "Bearer ", urlEnv: "ANTHROPIC_BASE_URL"},
+	"OPENROUTER_API_KEY": {route: "openrouter", host: "openrouter.ai", target: "https://openrouter.ai", header: "Authorization", prefix: "Bearer ", urlEnv: "A2DLC_OPENROUTER_URL", urlSuffix: "/api/v1/chat/completions"},
+	"ENTROPOS_API_KEY":   {route: "entropos", host: "host.docker.internal", target: "http://host.docker.internal:3000", header: "Authorization", prefix: "Bearer ", allowHTTP: true, urlEnv: "A2DLC_ENTROPOS_URL", urlSuffix: "/v1/chat/completions"},
+	"GEMINI_API_KEY":     {route: "gemini", host: "generativelanguage.googleapis.com", target: "https://generativelanguage.googleapis.com", header: "x-goog-api-key", urlEnv: "GOOGLE_GEMINI_BASE_URL"},
+	"GOOGLE_API_KEY":     {route: "gemini", host: "generativelanguage.googleapis.com", target: "https://generativelanguage.googleapis.com", header: "x-goog-api-key", urlEnv: "GOOGLE_GEMINI_BASE_URL"},
+	"OPENAI_API_KEY":     {route: "openai", host: "api.openai.com", target: "https://api.openai.com", header: "Authorization", prefix: "Bearer ", urlEnv: "OPENAI_BASE_URL", urlSuffix: "/v1"},
 }
 
 func isProviderSecretKey(k string) bool {
@@ -687,7 +691,7 @@ func buildProxyRoutes(allow []string, llm, proxyURL string, secrets map[string]s
 	}
 	routes := map[string]egressRoute{}
 	roleEnv := map[string]string{}
-	addCred := func(spec providerCredSpec, val string) {
+	addCred := func(spec providerCredSpec, key, val string) {
 		host, target, allowHTTP := spec.host, spec.target, spec.allowHTTP
 		if u := gatewayURL(secrets[spec.urlEnv], spec); u != nil { // a gateway in front of the provider (Entropos, LiteLLM)
 			host, target, allowHTTP = strings.ToLower(u.Hostname()), strings.TrimRight(u.String(), "/"), u.Scheme == "http"
@@ -708,6 +712,9 @@ func buildProxyRoutes(allow []string, llm, proxyURL string, secrets map[string]s
 		if spec.urlEnv != "" {
 			roleEnv[spec.urlEnv] = proxyURL + "/r/" + spec.route + spec.urlSuffix
 		}
+		if spec.route == "anthropic" { // Claude Code makes no request without a credential, and says which kind it has
+			roleEnv[key] = "held-by-the-egress-proxy"
+		}
 		roleEnv["A2DLC_EGRESS_CREDENTIAL_PROXY"] = "1"
 	}
 	if allowSet["host.docker.internal"] {
@@ -719,11 +726,14 @@ func buildProxyRoutes(allow []string, llm, proxyURL string, secrets map[string]s
 			continue
 		}
 		if k == "OPENROUTER_API_KEY" && llm == "entropos" && !allowSet["openrouter.ai"] && allowSet["host.docker.internal"] {
-			addCred(providerCredSpecs["ENTROPOS_API_KEY"], v)
+			addCred(providerCredSpecs["ENTROPOS_API_KEY"], k, v)
 			continue
 		}
+		if k == claudeOAuthToken && (secrets["ANTHROPIC_API_KEY"] != "" || secrets["ANTHROPIC_AUTH_TOKEN"] != "") {
+			continue // Claude Code takes either of them first, and a request carries one credential
+		}
 		if spec, ok := providerCredSpecs[k]; ok {
-			addCred(spec, v)
+			addCred(spec, k, v)
 		}
 	}
 	for name, rt := range routes {

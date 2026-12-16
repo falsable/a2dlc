@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -845,6 +846,39 @@ func TestProxyRouteTargetsTheEnvFileGateway(t *testing.T) {
 	}
 	if !isGatewayURLEnv("ANTHROPIC_BASE_URL") || isGatewayURLEnv("A2DLC_OPENROUTER_URL") {
 		t.Fatal("isGatewayURLEnv")
+	}
+}
+
+// A Claude subscription token stays in the proxy like a key: the role gets the route and a placeholder that makes Claude
+// Code ask for the subscription. An API key in the same file wins, as it does in Claude Code, and goes alone.
+func TestTheSubscriptionTokenStaysInTheProxy(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		allow   string
+		secrets map[string]string
+		headers map[string]string
+		roleHas string // the variable that holds the placeholder
+	}{
+		{"the token alone", "api.anthropic.com", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sub"}, map[string]string{"Authorization": "Bearer sub"}, "CLAUDE_CODE_OAUTH_TOKEN"},
+		{"an API key too", "api.anthropic.com", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sub", "ANTHROPIC_API_KEY": "k"}, map[string]string{"x-api-key": "k"}, "ANTHROPIC_API_KEY"},
+		{"its host off the allowlist", "example.com", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sub"}, nil, ""},
+	} {
+		routes, env := buildProxyRoutes([]string{c.allow}, "claude", "http://p:3128", c.secrets, []string{"WebSearch"})
+		if got := routes["anthropic"].Headers; !maps.Equal(got, c.headers) {
+			t.Errorf("%s: headers %v, want %v", c.name, got, c.headers)
+		}
+		for _, k := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+			want := ""
+			if k == c.roleHas {
+				want = "held-by-the-egress-proxy"
+			}
+			if env[k] != want {
+				t.Errorf("%s: the role's %s = %q, want %q", c.name, k, env[k], want)
+			}
+		}
+	}
+	if !isProviderSecretKey("CLAUDE_CODE_OAUTH_TOKEN") {
+		t.Error("the token would stay in the role's env_file")
 	}
 }
 
