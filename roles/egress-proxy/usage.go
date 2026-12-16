@@ -22,6 +22,8 @@ type UsageSummary struct {
 	USD                      float64 `json:"usd"`
 	// Unparsed counts responses from which no usage could be read: their spend is missing from the totals.
 	Unparsed int `json:"unparsed"`
+	// Refused counts the requests a route's Deny stopped: they reached no provider and are not in Calls.
+	Refused int `json:"refused"`
 }
 
 type usageTracker struct {
@@ -39,6 +41,7 @@ func (u *usageTracker) add(r UsageSummary) {
 	u.summary.CacheCreationInputTokens += r.CacheCreationInputTokens
 	u.summary.USD += r.USD
 	u.summary.Unparsed += r.Unparsed
+	u.summary.Refused += r.Refused
 }
 
 type usageFields struct {

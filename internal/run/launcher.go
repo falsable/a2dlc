@@ -77,6 +77,7 @@ const (
 	egressPort     = 3128
 	egressProxyBin = "/egress-proxy"
 	egressNoProxy  = "localhost,127.0.0.1"
+	egressMemory   = "256m" // it holds whole the requests it checks against a deny, up to 8 MB each
 )
 
 // egressReadyTries and egressReadyWait bound the wait for the proxy's healthcheck before the role starts (10 s by
@@ -172,6 +173,7 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 		}
 	}()
 	secretVals := map[string]string{}
+	toolEnv := map[string]string{}
 	if r.EnvFile != "" {
 		entries, err := readEnvEntries(r.EnvFile)
 		if err != nil {
@@ -192,6 +194,7 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 				secretVals[e.key] = e.val // the proxy route's target; the role itself gets the proxy URL
 			}
 			keys[e.key] = true
+			toolEnv[e.key] = e.val
 			kept = append(kept, e.line)
 		}
 		if provider && stripped {
@@ -235,6 +238,7 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 	sort.Strings(names)
 	for _, k := range names {
 		keys[k] = true
+		toolEnv[k] = r.Env[k] // wins over the env_file, as it does in docker
 		args = append(args, "-e", k+"="+r.Env[k])
 	}
 	for k := range keys {
@@ -242,15 +246,16 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 	}
 	sort.Strings(out.EnvKeys)
 	proxy := name + "-egress"
+	deny := deniedWebTools(toolEnv)
 	var proxyEnvFile string
 	var proxyEnvBody string
 	if provider {
 		if pool := egressPoolFrom(ctx); pool != nil {
 			// Compute deterministic pool key based on allowlist + routes target/headers (with empty proxyURL placeholder, then rewrite URL with shared proxy host).
-			routesKeyMap, _ := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], "__PROXY__", secretVals)
+			routesKeyMap, _ := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], "__PROXY__", secretVals, deny)
 			poolKey := canonicalPoolKey(allow, routesKeyMap)
 			shared, err := pool.ensure(ctx, bin, name, allow, poolKey, func(sharedProxyURL string) (string, error) {
-				routes, _ := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], sharedProxyURL, secretVals)
+				routes, _ := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], sharedProxyURL, secretVals, deny)
 				if len(routes) == 0 {
 					return "", nil
 				}
@@ -274,7 +279,7 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 			args = append(args, "-e", "HTTPS_PROXY="+proxyURL, "-e", "HTTP_PROXY="+proxyURL,
 				"-e", "https_proxy="+proxyURL, "-e", "http_proxy="+proxyURL,
 				"-e", "NO_PROXY="+egressNoProxy, "-e", "no_proxy="+egressNoProxy)
-			_, extraRoleEnv := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], proxyURL, secretVals)
+			_, extraRoleEnv := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], proxyURL, secretVals, deny)
 			if len(extraRoleEnv) > 0 {
 				ek := make([]string, 0, len(extraRoleEnv))
 				for k := range extraRoleEnv {
@@ -301,7 +306,7 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 		args = append(args, "-e", "HTTPS_PROXY="+proxyURL, "-e", "HTTP_PROXY="+proxyURL,
 			"-e", "https_proxy="+proxyURL, "-e", "http_proxy="+proxyURL,
 			"-e", "NO_PROXY="+egressNoProxy, "-e", "no_proxy="+egressNoProxy)
-		routes, extraRoleEnv := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], proxyURL, secretVals)
+		routes, extraRoleEnv := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], proxyURL, secretVals, deny)
 		if len(routes) > 0 {
 			raw, err := json.Marshal(routes)
 			if err != nil {
@@ -381,7 +386,7 @@ func runWithEgress(ctx context.Context, bin, name string, allow []string, proxyE
 	// Connect the proxy to the outbound network first so Docker installs a default gateway (0.0.0.0/0);
 	// attaching the --internal network first suppresses the default route on Docker 27+ (Kiri).
 	proxyArgs := append(append([]string{"run", "-d", "--name", proxy}, dockerlabel.Args()...), "--network", outName, "--read-only",
-		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m",
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", egressMemory,
 		"-e", "A2DLC_EGRESS_ALLOW="+strings.Join(allow, ","))
 	if slices.Contains(allow, "host.docker.internal") {
 		proxyArgs = append(proxyArgs, "--add-host", "host.docker.internal:host-gateway")
@@ -581,6 +586,7 @@ type egressRoute struct {
 	Target    string            `json:"target"`
 	Headers   map[string]string `json:"headers,omitempty"`
 	AllowHTTP bool              `json:"allow_http,omitempty"`
+	Deny      []string          `json:"deny,omitempty"`
 }
 
 type envEntry struct {
@@ -657,7 +663,24 @@ func withoutGatewayed(allow []string, secrets map[string]string) []string {
 	})
 }
 
-func buildProxyRoutes(allow []string, llm, proxyURL string, secrets map[string]string) (map[string]egressRoute, map[string]string) {
+// deniedWebTools are the web tools the role must not have: those in A2DLC_DENY_TOOLS and those a closed A2DLC_TOOLS leaves
+// out, as the adapter reads them. The adapter takes them from the CLI; the proxy refuses them when the request asks the
+// provider for them. Flags in A2DLC_LLM_CMD are not read.
+func deniedWebTools(env map[string]string) []string {
+	list := func(k string) []string {
+		return strings.FieldsFunc(env[k], func(c rune) bool { return strings.ContainsRune(", \t", c) })
+	}
+	allow, deny := list("A2DLC_TOOLS"), list("A2DLC_DENY_TOOLS")
+	var out []string
+	for _, t := range []string{"WebFetch", "WebSearch"} {
+		if slices.Contains(deny, t) || len(allow) > 0 && !slices.Contains(allow, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func buildProxyRoutes(allow []string, llm, proxyURL string, secrets map[string]string, deny []string) (map[string]egressRoute, map[string]string) {
 	allowSet := make(map[string]bool, len(allow))
 	for _, h := range allow {
 		allowSet[h] = true
@@ -702,6 +725,10 @@ func buildProxyRoutes(allow []string, llm, proxyURL string, secrets map[string]s
 		if spec, ok := providerCredSpecs[k]; ok {
 			addCred(spec, v)
 		}
+	}
+	for name, rt := range routes {
+		rt.Deny = deny
+		routes[name] = rt
 	}
 	return routes, roleEnv
 }
@@ -828,7 +855,7 @@ func (p *RunEgressPool) ensure(ctx context.Context, bin, seedName string, allow 
 	// Connect the proxy to the outbound network first so Docker installs a default gateway (0.0.0.0/0);
 	// attaching the --internal network first suppresses the default route on Docker 27+ (Kiri).
 	proxyArgs := append(append([]string{"run", "-d", "--name", proxy}, dockerlabel.Args()...), "--network", upName, "--read-only",
-		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m",
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", egressMemory,
 		"-e", "A2DLC_EGRESS_ALLOW="+strings.Join(allow, ","))
 	if slices.Contains(allow, "host.docker.internal") {
 		proxyArgs = append(proxyArgs, "--add-host", "host.docker.internal:host-gateway")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,6 +25,9 @@ type Route struct {
 	Target    string            `json:"target"`
 	Headers   map[string]string `json:"headers,omitempty"`
 	AllowHTTP bool              `json:"allow_http,omitempty"`
+	// Deny are the web tools the role must not have (WebSearch, WebFetch): a request that asks the provider for one is
+	// refused. Empty leaves the requests unread.
+	Deny []string `json:"deny,omitempty"`
 
 	targetURL *url.URL
 	hostPort  string
@@ -124,12 +128,12 @@ func (p *Proxy) allowsHTTPConnect(host, port string) bool {
 	return false
 }
 
-// hasCredentialRoute says whether a route holds the credential for host: what goes to that host goes through the route,
-// where the proxy sets the key. A plain-HTTP target, a gateway next to the run, stays open: clients tunnel http:// too.
-func (p *Proxy) hasCredentialRoute(host string) bool {
+// onlyByRoute says whether host is reached through its route alone: the proxy sets the key there and checks a request
+// against Deny. A plain-HTTP target with no Deny, a gateway next to the run, stays open: clients tunnel http:// too.
+func (p *Proxy) onlyByRoute(host string) bool {
 	for _, rt := range p.routes {
 		h, _, err := net.SplitHostPort(rt.hostPort)
-		if err == nil && h == host && len(rt.Headers) > 0 && !rt.AllowHTTP {
+		if err == nil && h == host && (len(rt.Headers) > 0 && !rt.AllowHTTP || len(rt.Deny) > 0) {
 			return true
 		}
 	}
@@ -211,7 +215,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "host not on the egress allowlist", http.StatusForbidden)
 		return
 	}
-	if p.hasCredentialRoute(host) {
+	if p.onlyByRoute(host) {
 		log.Printf("deny CONNECT %s: it has a route", r.Host)
 		http.Error(w, "this host is reached through its route", http.StatusForbidden)
 		return
@@ -270,7 +274,18 @@ func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, rt Route, up
 		target.RawQuery = q.Encode()
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), r.Body)
+	var body io.Reader = r.Body
+	if len(rt.Deny) > 0 {
+		checked, status, err := rt.checkedBody(w, r)
+		if err != nil {
+			log.Printf("deny HTTP %s: %v", target.Host, err)
+			p.usage.add(UsageSummary{Refused: 1})
+			http.Error(w, "egress proxy: the role may not use the provider's web tools: "+err.Error(), status)
+			return
+		}
+		body = bytes.NewReader(checked)
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), body)
 	if err != nil {
 		http.Error(w, "invalid upstream request", http.StatusBadRequest)
 		return

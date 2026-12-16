@@ -827,7 +827,7 @@ func TestEgressRejectsUnknownNetworkBeforeDocker(t *testing.T) {
 // then targets it, plain HTTP included, with the key still injected by the proxy; a host off the allowlist gets no route.
 func TestProxyRouteTargetsTheEnvFileGateway(t *testing.T) {
 	secrets := map[string]string{"ANTHROPIC_AUTH_TOKEN": "ws-key", "ANTHROPIC_BASE_URL": "http://host.docker.internal:3000"}
-	routes, env := buildProxyRoutes([]string{"host.docker.internal"}, "claude", "http://p:3128", secrets)
+	routes, env := buildProxyRoutes([]string{"host.docker.internal"}, "claude", "http://p:3128", secrets, nil)
 	rt := routes["anthropic"]
 	if rt.Target != "http://host.docker.internal:3000" || !rt.AllowHTTP || rt.Headers["Authorization"] != "Bearer ws-key" {
 		t.Fatalf("anthropic route = %+v", rt)
@@ -835,11 +835,11 @@ func TestProxyRouteTargetsTheEnvFileGateway(t *testing.T) {
 	if env["ANTHROPIC_BASE_URL"] != "http://p:3128/r/anthropic" || env["A2DLC_EGRESS_CREDENTIAL_PROXY"] != "1" {
 		t.Fatalf("role env = %v", env)
 	}
-	routes, _ = buildProxyRoutes([]string{"api.anthropic.com"}, "claude", "http://p:3128", secrets)
+	routes, _ = buildProxyRoutes([]string{"api.anthropic.com"}, "claude", "http://p:3128", secrets, nil)
 	if _, ok := routes["anthropic"]; ok {
 		t.Fatalf("a gateway off the allowlist got a route: %+v", routes)
 	}
-	routes, _ = buildProxyRoutes([]string{"api.anthropic.com"}, "claude", "http://p:3128", map[string]string{"ANTHROPIC_API_KEY": "k"})
+	routes, _ = buildProxyRoutes([]string{"api.anthropic.com"}, "claude", "http://p:3128", map[string]string{"ANTHROPIC_API_KEY": "k"}, nil)
 	if rt := routes["anthropic"]; rt.Target != "https://api.anthropic.com" || rt.AllowHTTP {
 		t.Fatalf("no gateway: anthropic route = %+v", rt)
 	}
@@ -893,5 +893,78 @@ func TestAGatewayIsTheOnlyWayToItsProvider(t *testing.T) {
 		if proxyCall := firstCall(dockerCalls(t, logPath), "run -d"); !strings.Contains(proxyCall, "A2DLC_EGRESS_ALLOW="+c.want+" ") {
 			t.Errorf("allowlist %v: the proxy was started with %q, want %s", c.allow, proxyCall, c.want)
 		}
+	}
+}
+
+// The proxy is told which web tools the role is denied, by its variables and not by the flags of its command. A role that
+// denies nothing gets the routes as they were, and never a proxy started for one that does, nor the other way round.
+func TestTheProxyRoutesCarryTheDeniedWebTools(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	plain := write("plain.env", "ANTHROPIC_API_KEY=k\n")
+	denying := write("denying.env", "ANTHROPIC_API_KEY=k\nA2DLC_DENY_TOOLS=WebSearch, WebFetch\n")
+	both := `"deny":["WebFetch","WebSearch"]`
+	cases := []struct {
+		name, envFile string
+		env           map[string]string
+		want          string
+	}{
+		{"nothing denied", plain, nil, ""},
+		{"a flag of the command", plain, map[string]string{"A2DLC_LLM_CMD": "claude --disallowedTools WebSearch,WebFetch"}, ""},
+		{"another tool", plain, map[string]string{"A2DLC_DENY_TOOLS": "Bash"}, ""},
+		{"a list that has them", plain, map[string]string{"A2DLC_TOOLS": "Read,WebSearch,WebFetch"}, ""},
+		{"roles.json", plain, map[string]string{"A2DLC_DENY_TOOLS": "WebSearch,WebFetch"}, both},
+		{"env_file", denying, nil, both},
+		{"roles.json over env_file", denying, map[string]string{"A2DLC_DENY_TOOLS": ""}, ""},
+		{"one of them", plain, map[string]string{"A2DLC_DENY_TOOLS": "WebFetch"}, `"deny":["WebFetch"]`},
+		{"a list without them", plain, map[string]string{"A2DLC_TOOLS": "Read,Bash"}, both},
+	}
+	routesLog := strings.ReplaceAll(filepath.Join(dir, "routes.txt"), `\`, `/`)
+	bin, logPath := dockerLog(t, `*"run -d"*"--env-file "*) f="${*##*--env-file }"; cat "${f%% *}" >> '`+routesLog+`' ;;`)
+	role := func(envFile string, env map[string]string) contract.Role {
+		return contract.Role{Family: "claude", Image: "i", Argv: []string{"a"}, Network: "provider", EgressAllow: []string{"api.anthropic.com"}, EnvFile: envFile, Env: env}
+	}
+	check := func(name, want string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, "routes.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(b); !strings.Contains(got, `"anthropic"`) || strings.Contains(got, `"deny"`) != (want != "") || !strings.Contains(got, want) {
+			t.Errorf("%s: the proxy got %s, want the deny %s", name, got, want)
+		}
+		_ = os.Remove(filepath.Join(dir, "routes.txt"))
+	}
+	for _, c := range cases {
+		if _, err := launch(t, bin, role(c.envFile, c.env), LaunchSpec{Name: "a2dlc-run-1-013-1"}); err != nil {
+			t.Fatal(err)
+		}
+		check(c.name, c.want)
+	}
+
+	started := len(dockerCalls(t, logPath))
+	ctx, pool := WithRunEgressPool(context.Background())
+	defer pool.Close()
+	for i, c := range []struct{ envFile, want string }{{denying, both}, {plain, ""}} {
+		if _, err := (DockerLauncher{Bin: bin}).Launch(ctx, role(c.envFile, nil), LaunchSpec{Role: "saboteur", Stage: "4", Attempt: 1,
+			InDir: t.TempDir(), OutDir: t.TempDir(), Name: fmt.Sprintf("a2dlc-run-1-014-%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+		check("pooled", c.want)
+	}
+	starts := 0
+	for _, c := range dockerCalls(t, logPath)[started:] {
+		if strings.HasPrefix(c, "run -d ") {
+			starts++
+		}
+	}
+	if starts != 2 {
+		t.Errorf("%d proxies for a role that denies the web tools and one that does not, want one each", starts)
 	}
 }
