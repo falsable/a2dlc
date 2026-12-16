@@ -54,6 +54,16 @@ type usageFields struct {
 	Cost                     float64 `json:"cost"`
 }
 
+// usageMetadata is Gemini's. Its prompt has the cache in it, and it counts the thinking and the prompts of its own tools
+// apart from the answer and the prompt.
+type usageMetadata struct {
+	PromptTokenCount        int `json:"promptTokenCount"`
+	ToolUsePromptTokenCount int `json:"toolUsePromptTokenCount"`
+	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+	CandidatesTokenCount    int `json:"candidatesTokenCount"`
+	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
+}
+
 // recordPayload reads the usage found in one JSON document of the response. The documents of one response repeat their
 // counters or grow them (Anthropic's message_start and message_delta), so the response keeps the highest of each.
 func (s *streamUsageInspector) recordPayload(b []byte) {
@@ -62,6 +72,7 @@ func (s *streamUsageInspector) recordPayload(b []byte) {
 		Message *struct {
 			Usage *usageFields `json:"usage"`
 		} `json:"message"`
+		UsageMetadata *usageMetadata `json:"usageMetadata"`
 	}
 	if json.Unmarshal(b, &parsed) != nil {
 		return
@@ -69,6 +80,10 @@ func (s *streamUsageInspector) recordPayload(b []byte) {
 	u := parsed.Usage
 	if u == nil && parsed.Message != nil {
 		u = parsed.Message.Usage
+	}
+	if g := parsed.UsageMetadata; u == nil && g != nil {
+		u = &usageFields{PromptTokens: g.PromptTokenCount + g.ToolUsePromptTokenCount, CacheReadInputTokens: g.CachedContentTokenCount,
+			CompletionTokens: g.CandidatesTokenCount + g.ThoughtsTokenCount}
 	}
 	if u == nil {
 		return
@@ -155,10 +170,17 @@ const (
 	maxTailBuf = 64 * 1024
 )
 
-// trailingUsage returns the last `"usage":{...}` object of a JSON body tail as a one-key document.
-// An unescaped `"usage"` can only be an object key: inside strings the quotes are escaped.
+// trailingUsage returns the last `"usage":{...}` object of a JSON body tail, or Gemini's `"usageMetadata":{...}`, as a
+// one-key document. Either name unescaped can only be an object key: inside strings the quotes are escaped.
 func trailingUsage(tail []byte) []byte {
-	key := []byte(`"usage"`)
+	if doc := trailingObject(tail, `"usage"`); doc != nil {
+		return doc
+	}
+	return trailingObject(tail, `"usageMetadata"`)
+}
+
+func trailingObject(tail []byte, name string) []byte {
+	key := []byte(name)
 	for end := len(tail); end > 0; {
 		i := bytes.LastIndex(tail[:end], key)
 		if i < 0 {
@@ -177,7 +199,7 @@ func trailingUsage(tail []byte) []byte {
 		if json.NewDecoder(bytes.NewReader(rest)).Decode(&obj) != nil {
 			continue
 		}
-		return append(append([]byte(`{"usage":`), obj...), '}')
+		return append(append([]byte("{"+name+":"), obj...), '}')
 	}
 	return nil
 }

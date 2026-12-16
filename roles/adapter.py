@@ -1323,6 +1323,26 @@ def read_gemini(stdout: str, stderr: str, code: int) -> tuple[str, dict | None, 
     return doc["response"], cost, model
 
 
+def gemini_proxy_env() -> None:
+    """The egress proxy holds the Gemini key and the role gets its URL. gemini-cli takes a base URL for an auth type that its
+    non-interactive mode refuses (over ACP it works), and wants a key. So the settings of the home it will use get the key's
+    auth type, unless they have one, and the environment a placeholder key: the proxy sets the header. Call it once that home
+    is set."""
+    if os.environ.get("A2DLC_EGRESS_CREDENTIAL_PROXY") != "1" or not os.environ.get("GOOGLE_GEMINI_BASE_URL", "").strip():
+        return
+    os.environ.setdefault("GEMINI_API_KEY", "held-by-the-egress-proxy")
+    path = Path(os.environ.get("GEMINI_CLI_HOME") or Path.home(), ".gemini", "settings.json")
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except ValueError:
+        return  # gemini-cli allows comments: rewriting the file would lose them
+    auth = settings.setdefault("security", {}).setdefault("auth", {})
+    if "selectedType" not in auth:
+        auth["selectedType"] = "gemini-api-key"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+
+
 def acp_proxy_env() -> None:
     """The egress proxy holds the OpenRouter key and gives the role its URL for chat completions. An ACP agent calls
     the provider itself, so it gets that URL as a base (A2DLC_OPENROUTER_BASE_URL, for the agent's own config) and a
@@ -1631,6 +1651,8 @@ def run(req: dict, request_path: Path, out_dir: Path) -> dict:
         if acp_tail[0] == "prompt":
             acp_ensure_session(cmd, acp_tail[2])
         cmd += acp_tail
+    if llm == "gemini":
+        gemini_proxy_env()
     work = work_dir()
     without_tools = builder and llm in ("openrouter", "entropos")
     if without_tools and not work.is_dir():

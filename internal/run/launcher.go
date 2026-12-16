@@ -76,8 +76,8 @@ const EgressProxyImage = "a2dlc-egress-proxy:0.2"
 const (
 	egressPort     = 3128
 	egressProxyBin = "/egress-proxy"
-	egressNoProxy  = "localhost,127.0.0.1"
-	egressMemory   = "256m" // it holds whole the requests it checks against a deny, up to 8 MB each
+	egressNoProxy  = "localhost,127.0.0.1," // and the proxy itself: its routes are plain URLs, not hosts to tunnel to
+	egressMemory   = "256m"                 // it holds whole the requests it checks against a deny, up to 8 MB each
 )
 
 // egressReadyTries and egressReadyWait bound the wait for the proxy's healthcheck before the role starts (10 s by
@@ -278,7 +278,7 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 			proxyURL := fmt.Sprintf("http://%s:%d", proxy, egressPort)
 			args = append(args, "-e", "HTTPS_PROXY="+proxyURL, "-e", "HTTP_PROXY="+proxyURL,
 				"-e", "https_proxy="+proxyURL, "-e", "http_proxy="+proxyURL,
-				"-e", "NO_PROXY="+egressNoProxy, "-e", "no_proxy="+egressNoProxy)
+				"-e", "NO_PROXY="+egressNoProxy+proxy, "-e", "no_proxy="+egressNoProxy+proxy)
 			_, extraRoleEnv := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], proxyURL, secretVals, deny)
 			if len(extraRoleEnv) > 0 {
 				ek := make([]string, 0, len(extraRoleEnv))
@@ -305,7 +305,7 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 		proxyURL := fmt.Sprintf("http://%s:%d", proxy, egressPort)
 		args = append(args, "-e", "HTTPS_PROXY="+proxyURL, "-e", "HTTP_PROXY="+proxyURL,
 			"-e", "https_proxy="+proxyURL, "-e", "http_proxy="+proxyURL,
-			"-e", "NO_PROXY="+egressNoProxy, "-e", "no_proxy="+egressNoProxy)
+			"-e", "NO_PROXY="+egressNoProxy+proxy, "-e", "no_proxy="+egressNoProxy+proxy)
 		routes, extraRoleEnv := buildProxyRoutes(allow, r.Env["A2DLC_LLM"], proxyURL, secretVals, deny)
 		if len(routes) > 0 {
 			raw, err := json.Marshal(routes)

@@ -508,7 +508,7 @@ func TestEgressProviderBuildsProxyAndTearsDown(t *testing.T) {
 		t.Errorf("the proxy joins a shared network, which another container could use as a relay: %q", calls)
 	}
 	role := calls[9]
-	for _, part := range []string{" HTTPS_PROXY=http://" + proxy + ":3128 ", " HTTP_PROXY=http://" + proxy + ":3128 ", " NO_PROXY=localhost,127.0.0.1 "} {
+	for _, part := range []string{" HTTPS_PROXY=http://" + proxy + ":3128 ", " HTTP_PROXY=http://" + proxy + ":3128 ", " NO_PROXY=localhost,127.0.0.1," + proxy + " ", " no_proxy=localhost,127.0.0.1," + proxy + " "} {
 		if !strings.Contains(role, part) {
 			t.Errorf("role run lacks %q: %q", part, role)
 		}

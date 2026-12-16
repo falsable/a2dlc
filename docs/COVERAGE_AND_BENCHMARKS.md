@@ -797,7 +797,9 @@ tag, resolves it to its digest before each launch and records the digest in the 
      `A2DLC_SESSION` a builder keeps its session and each round resumes it. Cost comes from the final `result` event's
      `total_cost_usd` and `usage`; the model from `modelUsage`; the event stream stays in `/out/stream.jsonl`.
    - Gemini: `gemini -p <short text> --output-format json --skip-trust`, `--approval-mode yolo` for builders. Gemini
-     CLI's documented JSON has token stats but no cost, so `cost` is `null`.
+     CLI's documented JSON has token stats but no cost, so `cost` is `null`. When the egress proxy holds the key, the
+     adapter sets `security.auth.selectedType` to `gemini-api-key` in the settings of the role's home, unless they have one:
+     without it Gemini CLI exits with 41 on a base URL of its own.
    - ACP (`A2DLC_LLM=acp`): `acpx --format json --json-strict exec --file -`, with `--approve-all` for builders and
      `--deny-all` for the other roles, the agent named by `A2DLC_ACP_AGENT`.
    - Tools: `A2DLC_TOOLS` (`Read,Edit,Write,Glob,Grep,Bash`) is the closed list of what a builder may use, the other roles

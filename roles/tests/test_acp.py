@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -116,6 +117,32 @@ class Acp(unittest.TestCase):
         self.assertTrue(key)  # a placeholder: the agent refuses to call without one
         _, _, _, tmp = run_adapter("ok")
         self.assertEqual(json.loads((tmp / "argv.json.provider").read_text(encoding="utf-8"))[0], None)
+
+    def test_gemini_gets_the_auth_type_of_a_key_when_the_proxy_holds_it(self):
+        probe = ("import json, os; path = os.path.join(os.environ.get('GEMINI_CLI_HOME') or os.environ['HOME'], '.gemini', 'settings.json'); "
+                 "json.dump([os.path.exists(path) and open(path).read(), os.environ.get('GEMINI_API_KEY')], open(os.environ['PROBE'], 'w'))")
+
+        def gemini_gets(settings: str | None = None, **env: str) -> list:
+            with tempfile.TemporaryDirectory() as d:
+                if settings is not None:
+                    Path(d, ".gemini").mkdir()
+                    Path(d, ".gemini", "settings.json").write_text(settings, encoding="utf-8")
+                run_adapter("ok", {"A2DLC_LLM": "gemini", "A2DLC_LLM_CMD": shlex.join([Path(sys.executable).as_posix(), "-c", probe]),
+                                   "PROBE": str(Path(d, "probe.json")), "HOME": d, **env})
+                return json.loads(Path(d, "probe.json").read_text(encoding="utf-8"))
+
+        proxied = {"A2DLC_EGRESS_CREDENTIAL_PROXY": "1", "GOOGLE_GEMINI_BASE_URL": "http://proxy:8080/r/gemini"}
+        with tempfile.TemporaryDirectory() as session:
+            for env in (proxied, {**proxied, "A2DLC_SESSION": session}):
+                settings, key = gemini_gets(**env)
+                self.assertEqual(json.loads(settings), {"security": {"auth": {"selectedType": "gemini-api-key"}}})
+                self.assertTrue(key)  # a placeholder: gemini-cli refuses to start without one
+        self.assertEqual(gemini_gets(GOOGLE_GEMINI_BASE_URL="http://gateway:3000"), [False, None])  # no proxy
+        self.assertEqual(gemini_gets(A2DLC_EGRESS_CREDENTIAL_PROXY="1"), [False, None])  # another provider's key
+        kept, _ = gemini_gets('{"ui": {"theme": "x"}}', **proxied)
+        self.assertEqual(json.loads(kept), {"ui": {"theme": "x"}, "security": {"auth": {"selectedType": "gemini-api-key"}}})
+        for own in ('{"security": {"auth": {"selectedType": "vertex-ai"}}}', '{} // a comment'):
+            self.assertEqual(gemini_gets(own, **proxied)[0], own)
 
     def test_acp_uses_persistent_session_when_session_dir_present(self):
         with tempfile.TemporaryDirectory() as sdir:

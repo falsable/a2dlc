@@ -32,6 +32,10 @@ func TestRunEgressPoolReusesProxyAndNetworkAcrossLaunches(t *testing.T) {
 			if strings.HasPrefix(c, "run -d ") {
 				proxyStarts++
 			}
+			// the role reaches the routes of the proxy it was lent directly, not by a tunnel through it
+			if strings.HasPrefix(c, "run --rm ") && !strings.Contains(c, " NO_PROXY=localhost,127.0.0.1,a2dlc-run-shared-1-pool-1-egress ") {
+				t.Errorf("role run without the shared proxy in NO_PROXY: %q", c)
+			}
 		}
 		if netCreates != 1 || proxyStarts != 1 {
 			t.Fatalf("expected 1 shared proxy/net across 3 launches, got netCreates=%d proxyStarts=%d calls=%q", netCreates, proxyStarts, calls)

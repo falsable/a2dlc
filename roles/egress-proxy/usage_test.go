@@ -229,3 +229,21 @@ func TestProxyUsageCountsResponsesWithoutParsableUsage(t *testing.T) {
 		})
 	}
 }
+
+// Gemini names its usage usageMetadata, repeats it in every event of a stream, and counts the thinking apart from the
+// answer and its tools' prompts apart from the prompt.
+func TestProxyUsageReadsGemini(t *testing.T) {
+	last := `"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":60,"toolUsePromptTokenCount":7,"candidatesTokenCount":20,"thoughtsTokenCount":5,"totalTokenCount":132}`
+	for name, c := range map[string]struct{ contentType, body string }{
+		"stream":    {"text/event-stream", `data: {"candidates":[],"usageMetadata":{"promptTokenCount":100,"totalTokenCount":100}}` + "\r\n\r\n" + `data: {"candidates":[],` + last + "}\r\n\r\n"},
+		"body":      {"application/json", `{"candidates":[],` + last + `,"modelVersion":"m"}`},
+		"long body": {"application/json", `{"candidates":[{"text":"` + strings.Repeat("x", maxHeadBuf) + ` \"usageMetadata\":{}"}],` + last + `}`},
+	} {
+		got := proxyUsage(t, c.contentType, c.body)
+		for k, v := range map[string]float64{"calls": 1, "input_tokens": 107, "cache_read_input_tokens": 60, "output_tokens": 25, "unparsed": 0} {
+			if got[k] != v {
+				t.Errorf("%s: %s = %v, want %v", name, k, got[k], v)
+			}
+		}
+	}
+}
