@@ -72,7 +72,8 @@ New section of RFC-0001, after §1:
 > - **R3, budget (CB-03).** `max_cost_usd` and `budget.max_tokens` of the intent (`contracts/intent.schema.json`) are
 >   checked before each stage and between launches: a run whose reported spend is over a limit launches nothing more and
 >   escalates with a reason that starts `CB-03` (`exceeded` in `internal/run/intent.go`). The check is on what the
->   role CLIs reported; a role with no report adds nothing and is counted in `unreported_roles`. A value of
+>   role CLIs reported, or the egress proxy counted on its provider routes when that is higher (`withProxyCost` in
+>   `internal/run/invoke.go`); a launch with neither adds nothing and is counted in `unreported_roles`. A value of
 >   `roles.<role>.env` may carry `{remaining_usd}`, replaced at each launch with the USD left under `max_cost_usd`, four
 >   decimals, and `{round_usd}`, half of the same USD while more Stage 3 builder rounds follow (the `tier_up`
 >   round included) and all of it in the last round (`{remaining_usd}` outside Stage 3); a round whose half would be under a

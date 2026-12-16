@@ -179,6 +179,7 @@ func (m *Machine) invokeWith(ctx context.Context, role string, r contract.Role, 
 				entry.Status, entry.Cost = resp.Status, resp.Cost
 			}
 		}
+		entry.Cost = withProxyCost(entry.Cost, res.ProxyCost)
 		m.mu.Lock()
 		e, err := m.ledger.Append(entry)
 		if err == nil {
@@ -244,6 +245,29 @@ func invalidResponse(r contract.RoleResponse) string {
 		}
 	}
 	return ""
+}
+
+// withProxyCost is the launch's cost given what its egress proxy counted. The role's report and the proxy's count are two
+// readings of the same calls, so they are never added: the higher one counts, for the USD and for the tokens. The proxy's is
+// higher when the role made calls that its CLI does not report. A provider that puts no price in its answers (Anthropic)
+// leaves the proxy with tokens and no USD: a launch that reported nothing then stays without a cost, which the budget counts
+// as an unreported role, and is never written as USD 0.
+func withProxyCost(reported, proxy *contract.Cost) *contract.Cost {
+	switch {
+	case proxy == nil || (reported == nil && proxy.USD == 0):
+		return reported
+	case reported == nil:
+		return proxy
+	}
+	c := *reported
+	if proxy.InputTokens+proxy.OutputTokens > c.InputTokens+c.OutputTokens {
+		c.InputTokens, c.OutputTokens = proxy.InputTokens, proxy.OutputTokens
+		c.CacheReadInputTokens, c.CacheCreationInputTokens = proxy.CacheReadInputTokens, proxy.CacheCreationInputTokens
+	}
+	if proxy.USD > c.USD {
+		c.USD, c.Estimated = proxy.USD, false
+	}
+	return &c
 }
 
 // NetworkMode is the ledger label of the network a role gets: none unless roles.json declares provider (the schema

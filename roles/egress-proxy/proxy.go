@@ -124,6 +124,18 @@ func (p *Proxy) allowsHTTPConnect(host, port string) bool {
 	return false
 }
 
+// hasCredentialRoute says whether a route holds the credential for host: what goes to that host goes through the route,
+// where the proxy sets the key. A plain-HTTP target, a gateway next to the run, stays open: clients tunnel http:// too.
+func (p *Proxy) hasCredentialRoute(host string) bool {
+	for _, rt := range p.routes {
+		h, _, err := net.SplitHostPort(rt.hostPort)
+		if err == nil && h == host && len(rt.Headers) > 0 && !rt.AllowHTTP {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Proxy) matchHTTPRequest(r *http.Request) (Route, string, bool) {
 	if r.URL.IsAbs() {
 		reqHost := strings.ToLower(r.URL.Hostname())
@@ -173,7 +185,7 @@ func (p *Proxy) matchHTTPRequest(r *http.Request) (Route, string, bool) {
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet && r.URL.Path == "/__a2dlc/usage" {
+	if r.Method == http.MethodGet && r.URL.Path == usagePath {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(p.Usage())
 		return
@@ -197,6 +209,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil || !p.allow[host] || (port != "443" && !p.allowsHTTPConnect(host, port)) {
 		log.Printf("deny CONNECT %s", r.Host)
 		http.Error(w, "host not on the egress allowlist", http.StatusForbidden)
+		return
+	}
+	if p.hasCredentialRoute(host) {
+		log.Printf("deny CONNECT %s: it has a route", r.Host)
+		http.Error(w, "this host is reached through its route", http.StatusForbidden)
 		return
 	}
 	upstream, err := p.dial(r.Context(), net.JoinHostPort(host, port))
@@ -232,6 +249,9 @@ var hopHeaders = map[string]bool{
 	"Upgrade":             true,
 }
 
+// credentialHeaders are the headers a provider reads a key from. A route with a credential sends that one alone.
+var credentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key"}
+
 func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, rt Route, upPath string) {
 	base := rt.targetURL
 	if base == nil {
@@ -245,6 +265,10 @@ func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, rt Route, up
 	target := *base
 	target.Path = strings.TrimRight(base.Path, "/") + upPath
 	target.RawQuery = r.URL.RawQuery
+	if q := target.Query(); len(rt.Headers) > 0 && q.Has("key") { // Google APIs also read the key from the query
+		q.Del("key")
+		target.RawQuery = q.Encode()
+	}
 
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), r.Body)
 	if err != nil {
@@ -260,6 +284,12 @@ func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, rt Route, up
 		}
 	}
 	req.Host = target.Host
+	req.Header.Set("Accept-Encoding", "identity") // the usage of a compressed answer could not be read
+	if len(rt.Headers) > 0 {
+		for _, k := range credentialHeaders {
+			req.Header.Del(k)
+		}
+	}
 	for k, v := range rt.Headers {
 		req.Header.Set(k, v)
 	}
@@ -284,14 +314,12 @@ func (p *Proxy) forwardHTTP(w http.ResponseWriter, r *http.Request, rt Route, up
 	}
 	w.WriteHeader(resp.StatusCode)
 	log.Printf("allow HTTP %s -> %s (%d)", r.URL.Path, target.Host, resp.StatusCode)
-	if p.usage != nil {
-		p.usage.recordCall(resp)
-	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	insp := &streamUsageInspector{
 		tracker: p.usage,
 		isSSE:   strings.Contains(ct, "text/event-stream"),
 	}
+	insp.start(resp)
 	defer insp.finish()
 	if fl, ok := w.(http.Flusher); ok {
 		buf := make([]byte, 32*1024)

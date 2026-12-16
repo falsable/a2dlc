@@ -49,6 +49,57 @@ func TestRunEgressPoolReusesProxyAndNetworkAcrossLaunches(t *testing.T) {
 	}
 }
 
+// The proxy counts since it started, over every launch it served: each launch gets its own part.
+func TestALaunchGetsWhatItsProxyCountedMeanwhile(t *testing.T) {
+	launches := strings.ReplaceAll(filepath.Join(t.TempDir(), "n"), `\`, `/`)
+	bin, logPath := dockerLog(t, "\"run --rm\"*) echo x >> '"+launches+"' ;;\n"+
+		"exec*-usage) n=$(cat '"+launches+"' 2>/dev/null | wc -l); n=$((n+0)); echo \"{\\\"calls\\\":$((2*n)),\\\"input_tokens\\\":$((100*n)),\\\"output_tokens\\\":$((10*n)),\\\"usd\\\":$n}\" ;;")
+	envFile := filepath.Join(t.TempDir(), "role.env")
+	if err := os.WriteFile(envFile, []byte("OPENROUTER_API_KEY=k\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := contract.Role{Family: "x", Image: "i", Argv: []string{"a"}, Network: "provider", EgressAllow: []string{"openrouter.ai"}, EnvFile: envFile}
+	ctx, pool := WithRunEgressPool(context.Background())
+	defer pool.Close()
+	want := contract.Cost{USD: 1, InputTokens: 100, OutputTokens: 10, Turns: 2}
+	for name, c := range map[string]context.Context{"a2dlc-run-c-1": ctx, "a2dlc-run-c-2": ctx, "a2dlc-run-c-3": context.Background()} {
+		res, err := (DockerLauncher{Bin: bin}).Launch(c, r, LaunchSpec{Role: "saboteur", Stage: "4", Attempt: 1, InDir: t.TempDir(), OutDir: t.TempDir(), Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.ProxyCost == nil || *res.ProxyCost != want {
+			t.Fatalf("%s: ProxyCost = %+v, want %+v; calls %q", name, res.ProxyCost, want, dockerCalls(t, logPath))
+		}
+	}
+	r.EnvFile = ""
+	res, err := (DockerLauncher{Bin: bin}).Launch(ctx, r, LaunchSpec{Role: "saboteur", Stage: "4", Attempt: 1, InDir: t.TempDir(), OutDir: t.TempDir(), Name: "a2dlc-run-c-4"})
+	if err != nil || res.ProxyCost != nil {
+		t.Fatalf("a launch without a route got a count: %+v %v", res.ProxyCost, err)
+	}
+}
+
+// Two launches at the same time never share a proxy, or neither's count would be its own.
+func TestRunEgressPoolLendsAProxyToOneLaunchAtATime(t *testing.T) {
+	bin, _ := dockerLog(t, "")
+	ctx, pool := WithRunEgressPool(context.Background())
+	defer pool.Close()
+	lend := func(name string) *sharedEgress {
+		e, err := pool.ensure(ctx, bin, name, []string{"openrouter.ai"}, "key", func(string) (string, error) { return "", nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	first, second := lend("a2dlc-run-p-1"), lend("a2dlc-run-p-2")
+	if first.proxy == second.proxy || first.netName == second.netName {
+		t.Fatalf("two launches share %q on %q", first.proxy, first.netName)
+	}
+	pool.release(first)
+	if third := lend("a2dlc-run-p-3"); third != first {
+		t.Fatalf("the free proxy %q was not reused: got %q", first.proxy, third.proxy)
+	}
+}
+
 func TestStage5MutantsExecuteConcurrently(t *testing.T) {
 	a, dir, _ := repoBuilder(t)
 	write(t, dir, ".a2dlc/config.json", `{"schema_version":1,"engines":[],"tests":{"image":"tests:1","paths":["tests/**"],"command":"all"}}`)

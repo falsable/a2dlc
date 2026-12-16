@@ -75,7 +75,8 @@ type HashedFile struct {
 	SHA256 string `json:"sha256"`
 }
 
-// Cost is what the role's CLI reported; nil if it did not report. InputTokens is the total prompt, cache included; the
+// Cost is what the role's CLI reported; nil if it did not report. In a ledger entry, what the egress proxy counted stands
+// where it is higher (internal/run, withProxyCost). InputTokens is the total prompt, cache included; the
 // two cache counters are the part of it that was read from or written to the prompt cache (run-defs.schema.json#/$defs/cost).
 type Cost struct {
 	USD                      float64 `json:"usd"`

@@ -342,3 +342,58 @@ func TestTLSReoriginationInjectsHeaderAndRejectsUnallowlistedRoutes(t *testing.T
 		t.Fatalf("unknown route = %d, want 403", resp3.StatusCode)
 	}
 }
+
+// A host with a credential route is reached through the route; the other allowed hosts, and a route with no credential, keep
+// their tunnel.
+func TestConnectIsRefusedToAHostWithACredentialRoute(t *testing.T) {
+	echo := echoServer(t)
+	allow, err := ParseAllow("provider.test,open.test,other.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := ParseRoutes(`{"p":{"target":"https://provider.test","headers":{"x-api-key":"k"}},"o":{"target":"https://open.test"}}`, allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewProxy(allow, routes)
+	p.dial = func(context.Context, string) (net.Conn, error) { return net.Dial("tcp", echo.Addr().String()) }
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+	for target, want := range map[string]int{"provider.test:443": 403, "PROVIDER.test:443": 403, "open.test:443": 200, "other.test:443": 200} {
+		if code, _, _ := connect(t, srv.Listener.Addr().String(), http.MethodConnect, target); code != want {
+			t.Errorf("CONNECT %s = %d, wanted %d", target, code, want)
+		}
+	}
+}
+
+func TestACredentialRouteSendsItsOwnCredentialAlone(t *testing.T) {
+	var got *http.Request
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r }))
+	defer upstream.Close()
+	allow, err := ParseAllow("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := ParseRoutes(`{"p":{"target":"`+upstream.URL+`","headers":{"x-api-key":"route-key"},"allow_http":true}}`, allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(NewProxy(allow, routes))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/r/p/v1/messages?beta=true&key=client", strings.NewReader("{}"))
+	for _, h := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key"} {
+		req.Header.Set(h, "client")
+	}
+	req.Header.Set("Anthropic-Version", "2023-06-01")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got.Header.Get("X-Api-Key") != "route-key" || got.Header.Get("Authorization")+got.Header.Get("X-Goog-Api-Key")+got.Header.Get("Api-Key") != "" {
+		t.Errorf("the provider got the headers %v", got.Header)
+	}
+	if got.URL.RawQuery != "beta=true" || got.Header.Get("Anthropic-Version") != "2023-06-01" {
+		t.Errorf("the rest of the request changed: query %q, headers %v", got.URL.RawQuery, got.Header)
+	}
+}

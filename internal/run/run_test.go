@@ -74,6 +74,7 @@ type fakeLauncher struct {
 	seenMu sync.Mutex
 	seen   [][]string
 	proxy  *contract.EgressProxy // what the launch reports about its egress proxy; nil = none
+	count  *contract.Cost        // what that proxy counted
 }
 
 func (l *fakeLauncher) Launch(_ context.Context, r contract.Role, s LaunchSpec) (LaunchResult, error) {
@@ -92,7 +93,7 @@ func (l *fakeLauncher) Launch(_ context.Context, r contract.Role, s LaunchSpec) 
 		b, _ := json.Marshal(resp)
 		os.WriteFile(filepath.Join(s.OutDir, "response.json"), b, 0o644)
 	}
-	return LaunchResult{Exit: exit, TimedOut: to, Argv: []string{"docker", "run", r.Image}, EnvKeys: []string{"X_KEY"}, Network: networkOf(r), EgressProxy: l.proxy}, nil
+	return LaunchResult{Exit: exit, TimedOut: to, Argv: []string{"docker", "run", r.Image}, EnvKeys: []string{"X_KEY"}, Network: networkOf(r), EgressProxy: l.proxy, ProxyCost: l.count}, nil
 }
 
 func TestRunLiteRunsOracleAndResumes(t *testing.T) {

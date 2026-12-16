@@ -870,3 +870,28 @@ func TestCallerLabelsReachEveryContainerAndNetwork(t *testing.T) {
 		t.Fatalf("want 2 networks, the proxy and the role, got %d creations", created)
 	}
 }
+
+// With a gateway in front of a provider, the provider's own host leaves the allowlist; a gateway that is not on the
+// allowlist is not in front of anything.
+func TestAGatewayIsTheOnlyWayToItsProvider(t *testing.T) {
+	envFile := filepath.Join(t.TempDir(), "role.env")
+	if err := os.WriteFile(envFile, []byte("ANTHROPIC_AUTH_TOKEN=k\nANTHROPIC_BASE_URL=http://host.docker.internal:3000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		allow []string
+		want  string
+	}{
+		{[]string{"api.anthropic.com", "host.docker.internal", "other.test"}, "host.docker.internal,other.test"},
+		{[]string{"api.anthropic.com", "other.test"}, "api.anthropic.com,other.test"},
+	} {
+		bin, logPath := dockerLog(t, "")
+		r := contract.Role{Family: "claude", Image: "i", Argv: []string{"a"}, Network: "provider", EgressAllow: c.allow, EnvFile: envFile}
+		if _, err := launch(t, bin, r, LaunchSpec{Name: "a2dlc-run-1-012-1"}); err != nil {
+			t.Fatal(err)
+		}
+		if proxyCall := firstCall(dockerCalls(t, logPath), "run -d"); !strings.Contains(proxyCall, "A2DLC_EGRESS_ALLOW="+c.want+" ") {
+			t.Errorf("allowlist %v: the proxy was started with %q, want %s", c.allow, proxyCall, c.want)
+		}
+	}
+}

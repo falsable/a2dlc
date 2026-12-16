@@ -30,7 +30,7 @@
       "additionalProperties": false
     },
     "cost": {
-      "description": "What the role's CLI reported (e.g. total_cost_usd of claude -p --output-format json). Without a report, null; CB-03 only sums what was reported and says so.",
+      "description": "What the role's CLI reported (e.g. total_cost_usd of claude -p --output-format json). In a ledger entry of a launch behind the egress proxy, the higher of that and what the proxy counted on its provider routes, for the USD and for the tokens, never their sum. Without a USD from either, null; CB-03 only sums what is here and says so.",
       "oneOf": [
         { "type": "null" },
         {

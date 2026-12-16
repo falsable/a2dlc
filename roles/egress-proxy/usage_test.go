@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -61,11 +63,87 @@ func TestProxyUsageAccountingJSONAndSSEAndEndpoint(t *testing.T) {
 	if err := json.NewDecoder(uResp.Body).Decode(&got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Calls != 2 || got.InputTokens != 150 || got.OutputTokens != 35 || got.CacheReadInputTokens != 5 {
+	if got.Calls != 2 || got.InputTokens != 155 || got.OutputTokens != 35 || got.CacheReadInputTokens != 5 {
 		t.Fatalf("usage = %+v", got)
 	}
 	if got.USD < 0.0059 || got.USD > 0.0061 {
 		t.Fatalf("USD = %v, want ~0.006", got.USD)
+	}
+}
+
+// Anthropic's stream reports its usage twice: message_start has the prompt, message_delta the final output and the prompt
+// again. It is one call, and its input_tokens leaves the cache out while the ledger's is the whole prompt.
+func TestProxyUsageReadsAnAnthropicStreamOnce(t *testing.T) {
+	got := proxyUsage(t, "text/event-stream", `event: message_start
+data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5,"output_tokens":1}}}
+
+event: message_delta
+data: {"type":"message_delta","usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5,"output_tokens":40}}
+
+`)
+	want := map[string]float64{"calls": 1, "input_tokens": 115, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5,
+		"output_tokens": 40, "usd": 0, "unparsed": 0}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+}
+
+func TestProxyUsageCountsAStreamWithoutUsageAsUnparsed(t *testing.T) {
+	got := proxyUsage(t, "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n")
+	if got["calls"] != float64(1) || got["unparsed"] != float64(1) {
+		t.Fatalf("usage = %v, want calls=1 unparsed=1", got)
+	}
+}
+
+// Clients accept compressed answers, and a provider that compressed one would hide its usage from the proxy.
+func TestProxyUsageReadsTheAnswerToAClientThatAcceptsCompression(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body := io.Writer(w)
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			gz := gzip.NewWriter(w)
+			defer gz.Close()
+			body = gz
+		}
+		_, _ = io.WriteString(body, `{"usage":{"input_tokens":7,"output_tokens":3}}`)
+	}))
+	defer upstream.Close()
+	allow, err := ParseAllow("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := ParseRoutes(`{"llm":{"target":"`+upstream.URL+`","allow_http":true}}`, allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewProxy(allow, routes)
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/r/llm/v1/messages", "application/json", strings.NewReader("{}")) // Go's client asks for gzip
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if got := p.Usage(); got.InputTokens != 7 || got.OutputTokens != 3 || got.Unparsed != 0 {
+		t.Fatalf("usage = %+v", got)
+	}
+}
+
+// -usage is what the launcher runs inside the proxy's container.
+func TestPrintUsageWritesTheTotals(t *testing.T) {
+	srv := httptest.NewServer(NewProxy(nil, nil))
+	defer srv.Close()
+	var out bytes.Buffer
+	if err := printUsage(&out, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	var got UsageSummary
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got != (UsageSummary{}) {
+		t.Fatalf("-usage wrote %q (%v)", out.String(), err)
 	}
 }
 

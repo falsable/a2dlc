@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -115,5 +116,53 @@ func TestLedgerWithLessTokensIsReported(t *testing.T) {
 	}
 	if got := ledgerWithLessSpend(state, state); got != "" {
 		t.Fatalf("equal ledger reported: %q", got)
+	}
+}
+
+// The role's report and the proxy's count are two readings of the same calls: the higher one, never the sum.
+func TestWithProxyCost(t *testing.T) {
+	cost := func(usd float64, in, cached, out int) *contract.Cost {
+		return &contract.Cost{USD: usd, InputTokens: in, CacheReadInputTokens: cached, OutputTokens: out, Turns: 4}
+	}
+	for name, c := range map[string]struct{ reported, proxy, want *contract.Cost }{
+		"no proxy":                               {cost(1, 100, 50, 10), nil, cost(1, 100, 50, 10)},
+		"both saw the same calls":                {cost(1, 100, 50, 10), cost(1, 100, 50, 10), cost(1, 100, 50, 10)},
+		"the proxy saw more":                     {cost(1, 100, 50, 10), cost(3, 300, 20, 30), cost(3, 300, 20, 30)},
+		"the proxy has no price":                 {cost(1, 100, 50, 10), cost(0, 300, 20, 30), cost(1, 300, 20, 30)},
+		"the role reported more":                 {cost(3, 300, 20, 30), cost(1, 100, 50, 10), cost(3, 300, 20, 30)},
+		"nothing reported":                       {nil, cost(2, 100, 0, 10), cost(2, 100, 0, 10)},
+		"nothing reported and no price":          {nil, cost(0, 100, 0, 10), nil},
+		"neither the role nor the proxy saw any": {nil, nil, nil},
+	} {
+		got := withProxyCost(c.reported, c.proxy)
+		if (got == nil) != (c.want == nil) || (got != nil && *got != *c.want) {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
+		}
+	}
+	estimated := &contract.Cost{USD: 1, Estimated: true}
+	if got := withProxyCost(estimated, cost(2, 0, 0, 0)); got.USD != 2 || got.Estimated || !estimated.Estimated {
+		t.Errorf("a counted USD is still marked as estimated, or the report was changed: %+v %+v", got, estimated)
+	}
+}
+
+// A launch that is cut never writes its response, so what its proxy counted is the only record of what it spent.
+func TestACutLaunchIsChargedWhatItsProxyCounted(t *testing.T) {
+	a, dir := repoLite(t)
+	write(t, dir, ".a2dlc/roles.json", `{"schema_version":1,"roles":{"saboteur":{"family":"gemini","image":"img:1","argv":["sh","x"],"retries":0}}}`)
+	m, err := open(a, &fakeLauncher{}, Options{Slice: "s.v1", Mode: contract.ModeRefactor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.launcher = &fakeLauncher{script: func(LaunchSpec) (*contract.RoleResponse, int, bool) { return nil, 137, true },
+		count: &contract.Cost{USD: 0.25, InputTokens: 100, OutputTokens: 10, Turns: 1}}
+	inv, err := m.Invoke(context.Background(), contract.RoleSaboteur, "4", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Entries) != 1 || inv.Entries[0].Status != contract.LedgerTimeout || inv.Entries[0].Cost == nil || inv.Entries[0].Cost.USD != 0.25 {
+		t.Fatalf("%+v", inv.Entries)
+	}
+	if m.state.Budget.SpentUSD != 0.25 || m.state.Budget.UnreportedRoles != 0 {
+		t.Fatalf("%+v", m.state.Budget)
 	}
 }

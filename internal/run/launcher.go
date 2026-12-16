@@ -51,6 +51,9 @@ type LaunchResult struct {
 	Network     string
 	// EgressProxy is the proxy image the launch ran behind; nil unless Network is NetworkProxyAllowlist.
 	EgressProxy *contract.EgressProxy
+	// ProxyCost is what the proxy counted on its provider routes during the launch, whatever the role reported; nil when the
+	// launch has no route or the proxy gave no count. Its USD is 0 when the provider puts no price in its answers.
+	ProxyCost *contract.Cost
 }
 
 type Launcher interface {
@@ -67,7 +70,7 @@ const (
 // EgressProxyImage is the allowlist proxy built from roles/egress-proxy. Its tag is a version, the one the README
 // documents; a change of the proxy's code raises it. The launcher resolves it to a digest before each launch and the
 // ledger records that digest, so the tag can move without a run losing track of which proxy it used.
-const EgressProxyImage = "a2dlc-egress-proxy:0.1"
+const EgressProxyImage = "a2dlc-egress-proxy:0.2"
 
 // egressPort is where the proxy listens, and egressProxyBin is its binary inside the image.
 const (
@@ -217,6 +220,7 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 			}
 		}
 	}
+	allow = withoutGatewayed(allow, secretVals)
 	if roleEnvFile != "" {
 		args = append(args, "--env-file", roleEnvFile)
 	}
@@ -259,6 +263,7 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 			if err != nil {
 				return out, err
 			}
+			defer pool.release(shared)
 			proxy = shared.proxy
 			network = shared.netName
 			// Rebuild role args network flag to attach to the shared internal network instead of per-launch netName.
@@ -286,7 +291,10 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 			out.ImageDigest = digest(ctx, bin, r.Image)
 			out.Network = NetworkProxyAllowlist
 			out.EgressProxy = &contract.EgressProxy{Image: EgressProxyImage, ImageDigest: shared.digest}
-			return runRole(ctx, bin, name, args, limit, out)
+			if len(routesKeyMap) == 0 {
+				return runRole(ctx, bin, name, args, limit, out)
+			}
+			return runCounted(ctx, bin, name, proxy, args, limit, out)
 		}
 		// after the env_file and roles.env, so these win; the core's names are reserved, so roles.json cannot set them.
 		proxyURL := fmt.Sprintf("http://%s:%d", proxy, egressPort)
@@ -391,7 +399,55 @@ func runWithEgress(ctx context.Context, bin, name string, allow []string, proxyE
 	if err := awaitProxy(setup, bin, proxy); err != nil {
 		return out, err
 	}
-	return runRole(ctx, bin, name, roleArgs, limit, out)
+	if proxyEnvFile == "" {
+		return runRole(ctx, bin, name, roleArgs, limit, out)
+	}
+	return runCounted(ctx, bin, name, proxy, roleArgs, limit, out)
+}
+
+// runCounted is runRole behind a proxy with provider routes. The proxy serves no other launch meanwhile, so what its totals
+// grow by is this launch's. A count that cannot be read leaves ProxyCost nil and does not fail the launch.
+func runCounted(ctx context.Context, bin, name, proxy string, args []string, limit time.Duration, out LaunchResult) (LaunchResult, error) {
+	before := proxyTotals(bin, proxy)
+	res, err := runRole(ctx, bin, name, args, limit, out)
+	if err != nil || before == nil {
+		return res, err
+	}
+	after := proxyTotals(bin, proxy)
+	if after == nil || after.Calls <= before.Calls {
+		return res, nil
+	}
+	c := contract.Cost{USD: after.USD - before.USD, InputTokens: after.InputTokens - before.InputTokens,
+		CacheReadInputTokens:     after.CacheReadInputTokens - before.CacheReadInputTokens,
+		CacheCreationInputTokens: after.CacheCreationInputTokens - before.CacheCreationInputTokens,
+		OutputTokens:             after.OutputTokens - before.OutputTokens, Turns: after.Calls - before.Calls}
+	if c.Invalid() == "" {
+		res.ProxyCost = &c
+	}
+	return res, nil
+}
+
+// egressTotals is the UsageSummary of roles/egress-proxy.
+type egressTotals struct {
+	Calls                    int     `json:"calls"`
+	InputTokens              int     `json:"input_tokens"`
+	OutputTokens             int     `json:"output_tokens"`
+	CacheReadInputTokens     int     `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int     `json:"cache_creation_input_tokens"`
+	USD                      float64 `json:"usd"`
+}
+
+// proxyTotals asks the proxy for what it has counted since it started; nil if it does not answer. It has its own context:
+// the launch's may have expired, and a launch that was cut is the one whose cost nobody else reports.
+func proxyTotals(bin, proxy string) *egressTotals {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, bin, "exec", proxy, egressProxyBin, "-usage").Output()
+	var t egressTotals
+	if err != nil || json.Unmarshal(b, &t) != nil {
+		return nil
+	}
+	return &t
 }
 
 // proxyImageID matches a bare image ID or digest, the form docker prints for a local build.
@@ -583,6 +639,24 @@ func gatewayURL(raw string, spec providerCredSpec) *url.URL {
 	return u
 }
 
+// withoutGatewayed takes out of the allowlist the host of a provider whose route goes to the env_file's gateway instead:
+// the gateway is the only way to that provider.
+func withoutGatewayed(allow []string, secrets map[string]string) []string {
+	return slices.DeleteFunc(slices.Clone(allow), func(h string) bool {
+		for k, v := range secrets {
+			spec, ok := providerCredSpecs[k]
+			if !ok || v == "" || spec.host != h {
+				continue
+			}
+			u := gatewayURL(secrets[spec.urlEnv], spec)
+			if u != nil && !strings.EqualFold(u.Hostname(), h) && slices.Contains(allow, strings.ToLower(u.Hostname())) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func buildProxyRoutes(allow []string, llm, proxyURL string, secrets map[string]string) (map[string]egressRoute, map[string]string) {
 	allowSet := make(map[string]bool, len(allow))
 	for _, h := range allow {
@@ -675,12 +749,16 @@ func writeTempEnvFile(pattern, content string) (string, error) {
 type egressPoolKey struct{}
 
 // RunEgressPool reuses one egress proxy + internal network per unique allowlist/routes key across all role launches in a run.
+// A launch has its proxy to itself while it runs, so the proxy's count can be told apart by launch: two launches with the
+// same key at the same time (the builders of N=2) get one each.
 type RunEgressPool struct {
 	mu      sync.Mutex
-	entries map[string]sharedEgress
+	entries []*sharedEgress
 }
 
 type sharedEgress struct {
+	key     string
+	busy    bool
 	bin     string
 	proxy   string
 	netName string
@@ -690,7 +768,7 @@ type sharedEgress struct {
 
 // WithRunEgressPool attaches a shared RunEgressPool to ctx so provider launches reuse one proxy per unique allowlist/routes config.
 func WithRunEgressPool(ctx context.Context) (context.Context, *RunEgressPool) {
-	pool := &RunEgressPool{entries: map[string]sharedEgress{}}
+	pool := &RunEgressPool{}
 	return context.WithValue(ctx, egressPoolKey{}, pool), pool
 }
 
@@ -704,22 +782,25 @@ func canonicalPoolKey(allow []string, routes map[string]egressRoute) string {
 	return strings.Join(allow, ",") + "|" + string(b)
 }
 
-func (p *RunEgressPool) ensure(ctx context.Context, bin, seedName string, allow []string, key string, makeEnv func(proxyURL string) (string, error)) (sharedEgress, error) {
+func (p *RunEgressPool) ensure(ctx context.Context, bin, seedName string, allow []string, key string, makeEnv func(proxyURL string) (string, error)) (*sharedEgress, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if cur, ok := p.entries[key]; ok {
-		return cur, nil
+	for _, cur := range p.entries {
+		if cur.key == key && !cur.busy {
+			cur.busy = true
+			return cur, nil
+		}
 	}
 	baseName := fmt.Sprintf("%s-pool-%d", seedName, len(p.entries)+1)
 	netName, upName, proxy := baseName+"-net", baseName+"-up", baseName+"-egress"
 	proxyRef, proxyDigest, err := resolveProxyImage(ctx, bin)
 	if err != nil {
-		return sharedEgress{}, err
+		return nil, err
 	}
 	proxyURL := fmt.Sprintf("http://%s:%d", proxy, egressPort)
 	proxyEnvFile, err := makeEnv(proxyURL)
 	if err != nil {
-		return sharedEgress{}, err
+		return nil, err
 	}
 	if proxyEnvFile != "" {
 		defer func() { _ = os.Remove(proxyEnvFile) }()
@@ -735,12 +816,12 @@ func (p *RunEgressPool) ensure(ctx context.Context, bin, seedName string, allow 
 		_ = teardownEgress(bin, proxy, proxyTried, created)
 	}
 	if err := dockerCmd(setup, bin, append(append([]string{"network", "create"}, dockerlabel.Args()...), "--internal", netName)...); err != nil {
-		return sharedEgress{}, fmt.Errorf("egress network: %w", err)
+		return nil, fmt.Errorf("egress network: %w", err)
 	}
 	created = append(created, netName)
 	if err := dockerCmd(setup, bin, append(append([]string{"network", "create"}, dockerlabel.Args()...), upName)...); err != nil {
 		cleanupOnErr()
-		return sharedEgress{}, fmt.Errorf("egress network: %w", err)
+		return nil, fmt.Errorf("egress network: %w", err)
 	}
 	created = append(created, upName)
 	proxyTried = true
@@ -758,19 +839,26 @@ func (p *RunEgressPool) ensure(ctx context.Context, bin, seedName string, allow 
 	proxyArgs = append(proxyArgs, proxyRef)
 	if err := dockerCmd(setup, bin, proxyArgs...); err != nil {
 		cleanupOnErr()
-		return sharedEgress{}, fmt.Errorf("egress proxy: %w", err)
+		return nil, fmt.Errorf("egress proxy: %w", err)
 	}
 	if err := dockerCmd(setup, bin, "network", "connect", netName, proxy); err != nil {
 		cleanupOnErr()
-		return sharedEgress{}, fmt.Errorf("egress proxy to its network: %w", err)
+		return nil, fmt.Errorf("egress proxy to its network: %w", err)
 	}
 	if err := awaitProxy(setup, bin, proxy); err != nil {
 		cleanupOnErr()
-		return sharedEgress{}, err
+		return nil, err
 	}
-	res := sharedEgress{bin: bin, proxy: proxy, netName: netName, upName: upName, digest: proxyDigest}
-	p.entries[key] = res
+	res := &sharedEgress{key: key, busy: true, bin: bin, proxy: proxy, netName: netName, upName: upName, digest: proxyDigest}
+	p.entries = append(p.entries, res)
 	return res, nil
+}
+
+// release gives a proxy back to the pool when its launch has ended.
+func (p *RunEgressPool) release(e *sharedEgress) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e.busy = false
 }
 
 // Close tears down all shared egress proxies and networks created during the run.
@@ -779,11 +867,8 @@ func (p *RunEgressPool) Close() error {
 		return nil
 	}
 	p.mu.Lock()
-	items := make([]sharedEgress, 0, len(p.entries))
-	for _, e := range p.entries {
-		items = append(items, e)
-	}
-	p.entries = map[string]sharedEgress{}
+	items := p.entries
+	p.entries = nil
 	p.mu.Unlock()
 	var errs []error
 	for _, e := range items {

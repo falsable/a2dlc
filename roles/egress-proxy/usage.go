@@ -9,7 +9,10 @@ import (
 	"sync"
 )
 
-// UsageSummary holds proxy-verified LLM call, token, and USD spend counters.
+const usagePath = "/__a2dlc/usage"
+
+// UsageSummary holds proxy-verified LLM call, token, and USD spend counters. InputTokens is the whole prompt, cache
+// included, as in the run ledger. USD only has what the provider put in its answers: OpenRouter does, Anthropic does not.
 type UsageSummary struct {
 	Calls                    int     `json:"calls"`
 	InputTokens              int     `json:"input_tokens"`
@@ -17,7 +20,7 @@ type UsageSummary struct {
 	CacheReadInputTokens     int     `json:"cache_read_input_tokens"`
 	CacheCreationInputTokens int     `json:"cache_creation_input_tokens"`
 	USD                      float64 `json:"usd"`
-	// Unparsed counts non-streamed responses from which no usage could be read: their spend is missing from the totals.
+	// Unparsed counts responses from which no usage could be read: their spend is missing from the totals.
 	Unparsed int `json:"unparsed"`
 }
 
@@ -26,76 +29,57 @@ type usageTracker struct {
 	summary UsageSummary
 }
 
-func (u *usageTracker) recordCall(resp *http.Response) {
+func (u *usageTracker) add(r UsageSummary) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.summary.Calls++
-	if resp != nil {
-		if raw := strings.TrimSpace(resp.Header.Get("X-OpenRouter-Cost")); raw != "" {
-			if usd, err := strconv.ParseFloat(raw, 64); err == nil && usd > 0 {
-				u.summary.USD += usd
-			}
-		}
-	}
+	u.summary.Calls += r.Calls
+	u.summary.InputTokens += r.InputTokens
+	u.summary.OutputTokens += r.OutputTokens
+	u.summary.CacheReadInputTokens += r.CacheReadInputTokens
+	u.summary.CacheCreationInputTokens += r.CacheCreationInputTokens
+	u.summary.USD += r.USD
+	u.summary.Unparsed += r.Unparsed
 }
 
-func (u *usageTracker) recordUnparsed() {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.summary.Unparsed++
+type usageFields struct {
+	InputTokens              int     `json:"input_tokens"`
+	OutputTokens             int     `json:"output_tokens"`
+	PromptTokens             int     `json:"prompt_tokens"`
+	CompletionTokens         int     `json:"completion_tokens"`
+	CacheReadInputTokens     int     `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int     `json:"cache_creation_input_tokens"`
+	Cost                     float64 `json:"cost"`
 }
 
-// recordPayload adds the usage found in one JSON document and reports whether it found any.
-func (u *usageTracker) recordPayload(b []byte) bool {
+// recordPayload reads the usage found in one JSON document of the response. The documents of one response repeat their
+// counters or grow them (Anthropic's message_start and message_delta), so the response keeps the highest of each.
+func (s *streamUsageInspector) recordPayload(b []byte) {
 	var parsed struct {
-		Usage *struct {
-			InputTokens              int     `json:"input_tokens"`
-			OutputTokens             int     `json:"output_tokens"`
-			PromptTokens             int     `json:"prompt_tokens"`
-			CompletionTokens         int     `json:"completion_tokens"`
-			CacheReadInputTokens     int     `json:"cache_read_input_tokens"`
-			CacheCreationInputTokens int     `json:"cache_creation_input_tokens"`
-			Cost                     float64 `json:"cost"`
-		} `json:"usage"`
+		Usage   *usageFields `json:"usage"`
 		Message *struct {
-			Usage *struct {
-				InputTokens              int `json:"input_tokens"`
-				OutputTokens             int `json:"output_tokens"`
-				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-				CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-			} `json:"usage"`
+			Usage *usageFields `json:"usage"`
 		} `json:"message"`
 	}
 	if json.Unmarshal(b, &parsed) != nil {
-		return false
+		return
 	}
-	found := parsed.Usage != nil || (parsed.Message != nil && parsed.Message.Usage != nil)
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if parsed.Usage != nil {
-		inTok := parsed.Usage.InputTokens
-		if inTok == 0 {
-			inTok = parsed.Usage.PromptTokens
-		}
-		outTok := parsed.Usage.OutputTokens
-		if outTok == 0 {
-			outTok = parsed.Usage.CompletionTokens
-		}
-		u.summary.InputTokens += inTok
-		u.summary.OutputTokens += outTok
-		u.summary.CacheReadInputTokens += parsed.Usage.CacheReadInputTokens
-		u.summary.CacheCreationInputTokens += parsed.Usage.CacheCreationInputTokens
-		if parsed.Usage.Cost > 0 {
-			u.summary.USD += parsed.Usage.Cost
-		}
+	u := parsed.Usage
+	if u == nil && parsed.Message != nil {
+		u = parsed.Message.Usage
 	}
-	if parsed.Message != nil && parsed.Message.Usage != nil {
-		u.summary.InputTokens += parsed.Message.Usage.InputTokens
-		u.summary.OutputTokens += parsed.Message.Usage.OutputTokens
-		u.summary.CacheReadInputTokens += parsed.Message.Usage.CacheReadInputTokens
-		u.summary.CacheCreationInputTokens += parsed.Message.Usage.CacheCreationInputTokens
+	if u == nil {
+		return
 	}
-	return found
+	s.found = true
+	in := u.PromptTokens
+	if in == 0 { // Anthropic's input_tokens leaves the cache out
+		in = u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+	}
+	s.seen.InputTokens = max(s.seen.InputTokens, in)
+	s.seen.OutputTokens = max(s.seen.OutputTokens, u.OutputTokens, u.CompletionTokens)
+	s.seen.CacheReadInputTokens = max(s.seen.CacheReadInputTokens, u.CacheReadInputTokens)
+	s.seen.CacheCreationInputTokens = max(s.seen.CacheCreationInputTokens, u.CacheCreationInputTokens)
+	s.seen.USD = max(s.seen.USD, u.Cost)
 }
 
 func (u *usageTracker) snapshot() UsageSummary {
@@ -119,6 +103,8 @@ type streamUsageInspector struct {
 	tail    []byte
 	total   int
 	lineBuf bytes.Buffer
+	seen    UsageSummary // of this response
+	found   bool
 }
 
 func (s *streamUsageInspector) write(chunk []byte) {
@@ -138,7 +124,7 @@ func (s *streamUsageInspector) write(chunk []byte) {
 			if strings.HasPrefix(line, "data:") {
 				payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 				if payload != "" && payload != "[DONE]" {
-					s.tracker.recordPayload([]byte(payload))
+					s.recordPayload([]byte(payload))
 				}
 			}
 		}
@@ -193,29 +179,32 @@ func trailingUsage(tail []byte) []byte {
 	return nil
 }
 
+// start counts the call and reads the cost OpenRouter may put in a header, which is the one its body repeats.
+func (s *streamUsageInspector) start(resp *http.Response) {
+	if s.tracker == nil {
+		return
+	}
+	s.tracker.add(UsageSummary{Calls: 1})
+	if usd, err := strconv.ParseFloat(strings.TrimSpace(resp.Header.Get("X-OpenRouter-Cost")), 64); err == nil && usd > 0 {
+		s.seen.USD = usd
+	}
+}
+
 func (s *streamUsageInspector) finish() {
 	if s.tracker == nil {
 		return
 	}
 	if s.isSSE {
 		if rem := strings.TrimSpace(s.lineBuf.String()); strings.HasPrefix(rem, "data:") {
-			payload := strings.TrimSpace(strings.TrimPrefix(rem, "data:"))
-			if payload != "" && payload != "[DONE]" {
-				s.tracker.recordPayload([]byte(payload))
-			}
+			s.recordPayload([]byte(strings.TrimSpace(strings.TrimPrefix(rem, "data:"))))
 		}
-		return
-	}
-	if s.total == 0 {
-		return
-	}
-	var found bool
-	if s.total <= maxHeadBuf {
-		found = s.tracker.recordPayload(s.buf.Bytes())
+	} else if s.total > 0 && s.total <= maxHeadBuf {
+		s.recordPayload(s.buf.Bytes())
 	} else if doc := trailingUsage(s.tail); doc != nil {
-		found = s.tracker.recordPayload(doc)
+		s.recordPayload(doc)
 	}
-	if !found {
-		s.tracker.recordUnparsed()
+	if !s.found && (s.isSSE || s.total > 0) {
+		s.seen.Unparsed = 1
 	}
+	s.tracker.add(s.seen)
 }
