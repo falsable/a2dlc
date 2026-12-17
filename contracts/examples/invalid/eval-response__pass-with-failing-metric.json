@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "rag-retrieval-eval",
+  "dataset_sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  "cases_n": 25,
+  "seed": 42,
+  "verdict": "PASS",
+  "reason": "claimed pass despite failing metric",
+  "metrics": [
+    {
+      "name": "recall@5",
+      "direction": "higher_is_better",
+      "base": 0.76,
+      "candidate": 0.4,
+      "ci95": { "low": 0.234, "high": 0.593 },
+      "min_floor": 0.7,
+      "max_regression": 0.05,
+      "status": "FAIL"
+    }
+  ]
+}

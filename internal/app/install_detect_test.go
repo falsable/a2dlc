@@ -120,6 +120,39 @@ func TestInstallDetectsPHPByComposerManifest(t *testing.T) {
 	}
 }
 
+func TestInstallDetectsGoByExtensionWithoutManifest(t *testing.T) {
+	c, done, w := installIn(t, map[string]string{"internal/calc.go": "package calc\n\nfunc Add(a, b int) int { return a + b }\n"})
+	if got := languages(c); len(got) != 1 || got[0] != "go" {
+		t.Fatalf("engines = %v, want [go]", got)
+	}
+	if p := c.Engines[0].Paths; len(p) != 1 || p[0] != "**/*.go" {
+		t.Fatalf("paths = %v, want [**/*.go]", p)
+	}
+	var budget bytes.Buffer
+	if json.Compact(&budget, c.Engines[0].Budget) != nil || c.Engines[0].Image != engineGoImage || budget.String() != `{"examples":200,"seed":42}` {
+		t.Errorf("engine = %+v", c.Engines[0])
+	}
+	if !strings.Contains(strings.Join(done, "\n"), "engine go (**/*.go)") {
+		t.Fatalf("install does not say which engine it configured: %v", done)
+	}
+	if w != "" {
+		t.Fatalf("everything is covered, yet a warning: %s", w)
+	}
+}
+
+func TestInstallDetectsGoByGoModManifest(t *testing.T) {
+	c, _, w := installIn(t, map[string]string{"go.mod": "module example.com/demo\n\ngo 1.23\n", "cmd/main.go": "package main\n"})
+	if got := languages(c); len(got) != 1 || got[0] != "go" {
+		t.Fatalf("engines = %v, want [go]", got)
+	}
+	if c.Engines[0].Image != engineGoImage || len(c.Engines[0].Paths) != 1 || c.Engines[0].Paths[0] != "**/*.go" {
+		t.Fatalf("engine = %+v", c.Engines[0])
+	}
+	if w != "" {
+		t.Fatalf("everything is covered, yet a warning: %s", w)
+	}
+}
+
 // The control: with a manifest the config is the one install wrote before this bead, byte for byte.
 func TestInstallWithManifestKeepsTheConfigItAlwaysWrote(t *testing.T) {
 	cases := map[string]struct {
@@ -160,14 +193,14 @@ func TestInstallDoesNotCountVendoredOrIgnoredDirs(t *testing.T) {
 
 func TestInstallWarnsOfSourceNoEngineCovers(t *testing.T) {
 	c, _, w := installIn(t, map[string]string{
-		"cmd/main.go": "package main\n", "internal/a.go": "package x\n", "internal/b.go": "package x\n",
+		"cmd/main.rs": "fn main() {}\n", "internal/a.rs": "pub fn a() {}\n", "internal/b.rs": "pub fn b() {}\n",
 		"web/app.js": "var a = 1\n", "web/app.jsx": "var b = 1\n", "src/pricing.py": "x = 1\n",
 		"README.md": "# docs\n",
 	})
 	if got := languages(c); len(got) != 1 || got[0] != "python" {
 		t.Fatalf("engines = %v, want [python]", got)
 	}
-	for _, want := range []string{"3 Go files (.go)", "2 JavaScript files (.js: 1, .jsx: 1)", "INCONCLUSIVE", "never PASS", "config.out_of_scope_paths"} {
+	for _, want := range []string{"3 Rust files (.rs)", "2 JavaScript files (.js: 1, .jsx: 1)", "INCONCLUSIVE", "never PASS", "config.out_of_scope_paths"} {
 		if !strings.Contains(w, want) {
 			t.Errorf("warning does not contain %q:\n%s", want, w)
 		}

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "enabled": true,
+  "default_window_slices": 10,
+  "rules": [
+    {
+      "id": "core-default-contraction",
+      "scope_globs": ["src/**"],
+      "trigger": {
+        "signal_alert": true,
+        "max_consecutive_escalations": 2,
+        "escalation_kinds": ["behavior_divergence", "test_without_teeth", "builder_exhaustion"]
+      },
+      "contract_actions": ["suspend_authorizations", "force_n2"],
+      "cooldown_clean_slices": 3,
+      "promotion_mode": "restore_only"
+    }
+  ]
+}

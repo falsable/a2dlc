@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -145,7 +146,8 @@ func moduleOf(file string) string {
 }
 
 // baseFileOf is the file of inBase that a testcase belongs to: the one its file attribute names or, when the runner gives
-// none, the one with the longest module that its classname starts with. "" when none.
+// none, an exact file match in classname (Vitest/Jest), else the one with the longest module that its classname starts
+// with. "" when none.
 func baseFileOf(c junit.Case, inBase []string) string {
 	file := ""
 	for _, f := range inBase {
@@ -155,6 +157,9 @@ func baseFileOf(c junit.Case, inBase []string) string {
 			}
 			continue
 		}
+		if c.Classname == f {
+			return f
+		}
 		if m := moduleOf(f); (c.Classname == m || strings.HasPrefix(c.Classname, m+".")) && len(m) > len(moduleOf(file)) {
 			file = f
 		}
@@ -162,35 +167,96 @@ func baseFileOf(c junit.Case, inBase []string) string {
 	return file
 }
 
+func isJSTestFile(file string) bool {
+	switch path.Ext(file) {
+	case ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs":
+		return true
+	}
+	return false
+}
+
+func goClassMatchesFile(classname, file string) bool {
+	if classname == "" {
+		return false
+	}
+	dir := path.Dir(file)
+	if dir == "." {
+		return true
+	}
+	return classname == dir || strings.HasSuffix(classname, "/"+dir)
+}
+
 // changedBodies picks, among the testcases that already existed on the base, the ones the engine reported in
 // modified_tests (file::Class.name or file::name, as engine-stub-response.schema.json gives them): their body changed, so
-// they cannot be told apart from a test the change weakened. A testcase whose classname does not start with its file's
-// module cannot be named that way and is left out.
+// they cannot be told apart from a test the change weakened.
 func changedBodies(own map[string]junit.Case, inBase, modified []string) map[string]bool {
+	out := map[string]bool{}
+	if len(modified) == 0 {
+		return out
+	}
 	set := map[string]bool{}
 	for _, m := range modified {
 		set[m] = true
 	}
-	out := map[string]bool{}
 	for id, c := range own {
+		goName := c.Name
+		if i := strings.Index(goName, "/"); i >= 0 {
+			goName = goName[:i]
+		}
+		matchedGo := false
+		for _, f := range inBase {
+			if !strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			if (c.File == f || (c.File == "" && goClassMatchesFile(c.Classname, f))) && set[f+"::"+goName] {
+				out[id] = true
+				matchedGo = true
+				break
+			}
+		}
+		if matchedGo {
+			continue
+		}
 		file := baseFileOf(c, inBase)
 		if file == "" {
 			continue
 		}
-		m := moduleOf(file)
 		name := c.Name
 		if i := strings.Index(name, "["); i >= 0 {
 			name = name[:i]
 		}
 		switch {
-		case c.Classname == m:
-		case strings.HasPrefix(c.Classname, m+"."):
-			name = strings.TrimPrefix(c.Classname, m+".") + "." + name
+		case isJSTestFile(file):
+			if set[file+"::"+name] || set[file+"::"+c.Name] {
+				out[id] = true
+			} else if c.Classname != "" && c.Classname != file && (set[file+"::"+c.Classname+" > "+name] || set[file+"::"+c.Classname+"."+name]) {
+				out[id] = true
+			}
+		case strings.HasSuffix(file, ".php"):
+			if set[file+"::"+name] {
+				out[id] = true
+			} else if c.Classname != "" {
+				shortClass := c.Classname
+				if i := strings.LastIndexAny(shortClass, `\.`); i >= 0 {
+					shortClass = shortClass[i+1:]
+				}
+				if set[file+"::"+c.Classname+"::"+name] || set[file+"::"+c.Classname+"."+name] ||
+					set[file+"::"+shortClass+"::"+name] || set[file+"::"+shortClass+"."+name] {
+					out[id] = true
+				}
+			}
 		default:
-			continue
-		}
-		if set[file+"::"+name] {
-			out[id] = true
+			m := moduleOf(file)
+			switch {
+			case c.Classname == m:
+			case strings.HasPrefix(c.Classname, m+"."):
+				name = strings.TrimPrefix(c.Classname, m+".") + "." + name
+			default:
+				continue
+			}
+			if set[file+"::"+name] {
+				out[id] = true
+			}
 		}
 	}
 	return out

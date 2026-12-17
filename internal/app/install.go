@@ -25,6 +25,7 @@ var (
 	enginePyImage  = "a2dlc-engine-py:0.15"
 	engineTSImage  = "a2dlc-engine-ts:0.4"
 	enginePHPImage = "a2dlc-engine-php:0.1"
+	engineGoImage  = "a2dlc-engine-go:0.1"
 )
 
 // Install leaves the repo ready: config if missing, .gitignore, the pre-push block and the hooks of the requested agents.
@@ -111,6 +112,10 @@ func (a App) initialConfig() contract.Config {
 		c.Engines = append(c.Engines, contract.EngineConfig{Language: "php", Image: enginePHPImage,
 			Paths: []string{paths}, Budget: json.RawMessage(`{"examples":2000,"seed":42}`)})
 	}
+	if exists("go.mod") || hasSource(files, "", ".go") {
+		c.Engines = append(c.Engines, contract.EngineConfig{Language: "go", Image: engineGoImage,
+			Paths: []string{"**/*.go"}, Budget: json.RawMessage(`{"examples":200,"seed":42}`)})
+	}
 	return c
 }
 
@@ -195,6 +200,8 @@ func (a App) detectRunner() (runner, why string, ok bool) {
 		return "phpunit", "phpunit.xml.dist", true
 	case phpunitInComposer(read("composer.json")):
 		return "phpunit", "phpunit/phpunit in composer.json require-dev", true
+	case exists("go.mod") && goTestFiles(a.Repo.Dir):
+		return "go test", "go.mod and *_test.go files", true
 	}
 	return "", "", false
 }
@@ -228,6 +235,28 @@ func pyTestFiles(dir string) bool {
 	return found
 }
 
+// goTestFiles says whether dir holds any *_test.go file outside vendored directories.
+func goTestFiles(dir string) bool {
+	found := false
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != dir && vendoredDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), "_test.go") {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
 // testsStub is a tests section for the runner, wired to JUnit and coverage through $A2DLC_JUNIT and $A2DLC_COVERAGE and
 // to the test files through $A2DLC_TESTS. The image is a placeholder: it is the repo's toolchain with its dependencies,
 // which only the repo knows. The vitest command is the one calibration C8 ran against the real runner; the
@@ -235,7 +264,7 @@ func pyTestFiles(dir string) bool {
 // contracts/examples/valid/config__tests-py.json; neither was run here.
 func (a App) testsStub(runner string) string {
 	exists := func(rel string) bool { _, err := os.Stat(a.path(rel)); return err == nil }
-	var command string
+	var command, baseline string
 	paths := []string{"**/*.test.*"}
 	switch runner {
 	case "vitest":
@@ -245,18 +274,26 @@ func (a App) testsStub(runner string) string {
 	case "pytest":
 		command = `python -m coverage run -m pytest -q -p no:cacheprovider -o junit_family=xunit1 --junitxml="$A2DLC_JUNIT" $A2DLC_TESTS; python -m coverage xml -o "$A2DLC_COVERAGE"`
 		paths = []string{"tests/**"}
+	case "go test":
+		command = `pkgs=$(for f in $A2DLC_TESTS; do dirname "$f"; done | sort -u | sed 's|^|./|'); gotestsum --junitfile "$A2DLC_JUNIT" -- -count=1 -coverprofile="$A2DLC_COVERAGE" $pkgs`
+		baseline = `gotestsum --junitfile "$A2DLC_JUNIT" -- -count=1 -coverprofile="$A2DLC_COVERAGE" ./...`
+		paths = []string{"**/*_test.go"}
 	default:
 		return ""
 	}
-	for _, dir := range []string{"test", "tests"} {
-		if exists(dir) {
-			paths = []string{dir + "/**"}
-			break
+	if runner != "go test" {
+		for _, dir := range []string{"test", "tests"} {
+			if exists(dir) {
+				paths = []string{dir + "/**"}
+				break
+			}
 		}
 	}
 	// The baseline is the same run over the whole suite, so a fix with no new test still has coverage. A repo with a slow
 	// suite narrows it to the tests the change affects (`vitest related $A2DLC_CHANGED`, `go test` on the touched packages).
-	baseline := strings.ReplaceAll(command, " $A2DLC_TESTS", "")
+	if baseline == "" {
+		baseline = strings.ReplaceAll(command, " $A2DLC_TESTS", "")
+	}
 	tc := contract.TestsConfig{Image: "<image with the repo's toolchain and dependencies>", Paths: paths, Command: command, BaselineCommand: baseline}
 	if exists("src") { // the code whose changed lines a test must run when no engine examines them
 		tc.SourcePaths = []string{"src/**"}

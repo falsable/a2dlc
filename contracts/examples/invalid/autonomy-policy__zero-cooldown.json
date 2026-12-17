@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "enabled": true,
+  "default_window_slices": 10,
+  "rules": [
+    {
+      "id": "bad-cooldown",
+      "scope_globs": ["src/**"],
+      "trigger": {
+        "signal_alert": true,
+        "max_consecutive_escalations": 2
+      },
+      "contract_actions": ["force_n2"],
+      "cooldown_clean_slices": 0,
+      "promotion_mode": "restore_only"
+    }
+  ]
+}

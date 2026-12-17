@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "slice_id": "pricing-discount-fix",
+  "tree_hash": "bad-hash",
+  "intent_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "created_at": "2026-12-17T16:50:00Z",
+  "requirements": [],
+  "changed_symbols": [],
+  "summary": {
+    "requirements_total": 0,
+    "requirements_verified": 0,
+    "requirements_unverified": 0,
+    "requirements_waived": 0,
+    "orphan_symbols": 0
+  }
+}

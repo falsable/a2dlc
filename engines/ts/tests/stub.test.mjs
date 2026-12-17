@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { stubOf, main } from '../stub.ts';
+import { stubOf, modifiedTestsOf, main } from '../stub.ts';
 import { tree } from './helpers.mjs';
 
 // Writes a stub text as a module of its own and imports it (tsx loads it; the stub text is plain JavaScript).
@@ -150,4 +150,46 @@ test('an unparseable candidate is reported by its file, and the other files are 
   const response = JSON.parse(readFileSync(path.join(io, 'response.json'), 'utf-8'));
   assert.deepEqual(response.unstubbed, ['unparseable: v.ts']);
   assert.deepEqual(response.stubbed, [{ file: 'u.ts', symbols: ['z'] }]);
+});
+
+test('modifiedTestsOf reports existing tests whose body changed, including nested suites', () => {
+  const base = [
+    'import { describe, it, test } from "node:test";',
+    'test("top unchanged", () => { assert.equal(1, 1); });',
+    'test("top weakened", () => { assert.equal(1, 1); });',
+    'describe("math", () => {',
+    '  it("adds", () => { assert.equal(2 + 2, 4); });',
+    '});',
+  ].join('\n');
+  const cand = [
+    'import { describe, it, test } from "node:test";',
+    '// comment-only edit',
+    'test("top unchanged", () => {',
+    '  assert.equal(1, 1);',
+    '});',
+    'test("top weakened", () => { assert.ok(true); });',
+    'describe("math", () => {',
+    '  it("adds", () => {});',
+    '  it("brand new", () => { assert.equal(1, 1); });',
+    '});',
+  ].join('\n');
+  assert.deepEqual(modifiedTestsOf(base, cand, 'tests/a.test.ts'), [
+    'tests/a.test.ts::math > adds',
+    'tests/a.test.ts::top weakened',
+  ]);
+});
+
+test('main emits modified_tests when an existing test body changes and omits it for whitespace/comment edits', () => {
+  const base = tree({
+    'tests/a.test.ts': 'test("checks sum", () => { return 1 + 1; });\n',
+    'tests/b.test.ts': 'test("unchanged", () => { return 2; });\n',
+  });
+  const cand = tree({
+    'tests/a.test.ts': 'test("checks sum", () => { return 0; });\ntest("fresh", () => { return 1; });\n',
+    'tests/b.test.ts': 'test("unchanged", () => {\n  // formatting only\n  return 2;\n});\n',
+  });
+  const io = tree({});
+  main({ base_dir: base, candidate_dir: cand, changed_files: ['tests/a.test.ts', 'tests/b.test.ts'] }, io);
+  const response = JSON.parse(readFileSync(path.join(io, 'response.json'), 'utf-8'));
+  assert.deepEqual(response.modified_tests, ['tests/a.test.ts::checks sum']);
 });

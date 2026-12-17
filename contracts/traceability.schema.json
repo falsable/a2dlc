@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/falsable/a2dlc/main/contracts/traceability.schema.json",
+  "title": "Deterministic traceability matrix (.a2dlc/run/<slice>/traceability.json, outside tree_hash)",
+  "description": "RFC-0016 (Draft). Deterministic lineage linking each intent acceptance criterion, invariant, and SLA to executable verification evidence (engines, NOP/Saboteur tests, Z3 clauses, lemmas, probes, checks, or signed waivers), and flagging changed symbols that map to no declared requirement (orphan scope creep). Derived by the core without an LLM grader.",
+  "type": "object",
+  "properties": {
+    "schema_version": { "$ref": "defs.schema.json#/$defs/schema_version" },
+    "slice_id": { "$ref": "run-defs.schema.json#/$defs/slice_id" },
+    "tree_hash": {
+      "type": "string",
+      "pattern": "^git-tree:[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "intent_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^(ACC|INV|SLA)-[0-9]+$"
+          },
+          "source": {
+            "enum": ["acceptance", "invariant", "sla"]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "enum": ["verified", "unverified", "waived"]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "engine_target",
+                    "nop_test",
+                    "saboteur_test",
+                    "z3_clause",
+                    "lemma",
+                    "probe",
+                    "check",
+                    "signed_waiver"
+                  ]
+                },
+                "ref": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "verdict": { "$ref": "defs.schema.json#/$defs/verdict" }
+              },
+              "required": ["kind", "ref", "verdict"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["id", "source", "text", "status", "evidence"],
+        "allOf": [
+          {
+            "if": {
+              "properties": { "status": { "enum": ["verified", "waived"] } },
+              "required": ["status"]
+            },
+            "then": {
+              "properties": { "evidence": { "minItems": 1 } },
+              "required": ["evidence"]
+            }
+          }
+        ],
+        "additionalProperties": false
+      }
+    },
+    "changed_symbols": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "target": { "$ref": "defs.schema.json#/$defs/target_id" },
+          "requirement_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^(ACC|INV|SLA)-[0-9]+$"
+            }
+          },
+          "orphan": { "type": "boolean" }
+        },
+        "required": ["target", "requirement_ids", "orphan"],
+        "allOf": [
+          {
+            "if": {
+              "properties": { "orphan": { "const": true } },
+              "required": ["orphan"]
+            },
+            "then": {
+              "properties": { "requirement_ids": { "maxItems": 0 } }
+            }
+          },
+          {
+            "if": {
+              "properties": { "orphan": { "const": false } },
+              "required": ["orphan"]
+            },
+            "then": {
+              "properties": { "requirement_ids": { "minItems": 1 } }
+            }
+          }
+        ],
+        "additionalProperties": false
+      }
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "requirements_total": { "type": "integer", "minimum": 0 },
+        "requirements_verified": { "type": "integer", "minimum": 0 },
+        "requirements_unverified": { "type": "integer", "minimum": 0 },
+        "requirements_waived": { "type": "integer", "minimum": 0 },
+        "orphan_symbols": { "type": "integer", "minimum": 0 }
+      },
+      "required": [
+        "requirements_total",
+        "requirements_verified",
+        "requirements_unverified",
+        "requirements_waived",
+        "orphan_symbols"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema_version",
+    "slice_id",
+    "tree_hash",
+    "intent_sha256",
+    "created_at",
+    "requirements",
+    "changed_symbols",
+    "summary"
+  ],
+  "additionalProperties": false
+}

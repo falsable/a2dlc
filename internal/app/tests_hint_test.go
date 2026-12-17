@@ -29,6 +29,8 @@ func TestInstallHintNamesTheRunnerAndGivesAStubWithoutWritingIt(t *testing.T) {
 		{"phpunit by xml", map[string]string{"phpunit.xml": "<phpunit/>\n"}, "phpunit", false},
 		{"phpunit by xml.dist", map[string]string{"phpunit.xml.dist": "<phpunit/>\n"}, "phpunit", false},
 		{"phpunit by require-dev", map[string]string{"composer.json": `{"require-dev":{"phpunit/phpunit":"^11.0"}}`}, "phpunit", false},
+		{"go test with go.mod and test file", map[string]string{"go.mod": "module example.com/x\n", "pkg/a_test.go": "package pkg\n"}, "go test", true},
+		{"go.mod without tests", map[string]string{"go.mod": "module example.com/x\n", "pkg/a.go": "package pkg\n"}, "", false},
 		{"composer without phpunit", map[string]string{"composer.json": `{"require":{"monolog/monolog":"^3.0"}}`}, "", false},
 		{"a test script of another runner", map[string]string{"package.json": `{"scripts":{"test":"jest --ci"}}`}, "npm test", false},
 		{"the default npm init script is not a runner", map[string]string{"package.json": `{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}`}, "", false},
