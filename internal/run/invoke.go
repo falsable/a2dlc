@@ -120,6 +120,7 @@ func (m *Machine) invokeWith(ctx context.Context, role string, r contract.Role, 
 		}
 		var wd *string
 		session := ""
+		setupDir := ""
 		if workdir != "" {
 			w := "/work"
 			wd = &w
@@ -127,6 +128,10 @@ func (m *Machine) invokeWith(ctx context.Context, role string, r contract.Role, 
 			session = filepath.Join(m.dir, "sessions", sessionName)
 			if err := os.MkdirAll(session, 0o755); err != nil {
 				return invocation, err
+			}
+			cand := filepath.Join(m.app.Repo.Dir, filepath.FromSlash(pathRunSetup))
+			if info, err := os.Lstat(cand); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+				setupDir = cand
 			}
 		}
 		// the shares are read once: the builder's request.json (hashed in the ledger) and the env carry the same values
@@ -151,7 +156,7 @@ func (m *Machine) invokeWith(ctx context.Context, role string, r contract.Role, 
 		if err != nil {
 			return invocation, err
 		}
-		res, err := m.launcher.Launch(ctx, launched, LaunchSpec{Role: role, Stage: stage, Attempt: intent, InDir: in, OutDir: out, WorkDir: workdir, SessionDir: session,
+		res, err := m.launcher.Launch(ctx, launched, LaunchSpec{Role: role, Stage: stage, Attempt: intent, InDir: in, OutDir: out, WorkDir: workdir, SessionDir: session, SetupDir: setupDir,
 			Name: fmt.Sprintf("a2dlc-%s-%03d-%d", m.state.RunID, seq, intent)})
 		if err != nil {
 			return invocation, fmt.Errorf("launch %s: %w", role, err)
