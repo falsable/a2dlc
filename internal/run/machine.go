@@ -19,9 +19,11 @@ import (
 )
 
 const (
-	pathRoles = ".a2dlc/roles.json"
-	pathRun   = ".a2dlc/run"
-	timeRFC   = "2006-01-02T15:04:05Z"
+	pathRoles    = ".a2dlc/roles.json"
+	pathRunRoles = ".a2dlc/run/roles.json"
+	pathRunSetup = ".a2dlc/run/setup"
+	pathRun      = ".a2dlc/run"
+	timeRFC      = "2006-01-02T15:04:05Z"
 )
 
 // Options for a run. An empty Base uses the same rule as check (upstream, else the fork point from origin's default branch, else HEAD). Intent is the path
@@ -277,7 +279,12 @@ func validStageID(id string) bool {
 }
 
 func (m *Machine) readRoles() error {
-	b, err := os.ReadFile(filepath.Join(m.app.Repo.Dir, filepath.FromSlash(pathRoles)))
+	loadedPath := pathRunRoles
+	b, err := os.ReadFile(filepath.Join(m.app.Repo.Dir, filepath.FromSlash(pathRunRoles)))
+	if errors.Is(err, os.ErrNotExist) {
+		loadedPath = pathRoles
+		b, err = os.ReadFile(filepath.Join(m.app.Repo.Dir, filepath.FromSlash(pathRoles)))
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			m.roles = contract.Roles{SchemaVersion: 1, Roles: map[string]contract.Role{}}
@@ -286,11 +293,11 @@ func (m *Machine) readRoles() error {
 		return err
 	}
 	if err := contract.DecodeStrictBytes(b, &m.roles); err != nil {
-		return fmt.Errorf("%s does not match the contract: %w", pathRoles, err)
+		return fmt.Errorf("%s does not match the contract: %w", loadedPath, err)
 	}
 	for name, r := range m.roles.Roles {
 		if Visible(name) == nil {
-			return fmt.Errorf("%s: unknown role %q", pathRoles, name)
+			return fmt.Errorf("%s: unknown role %q", loadedPath, name)
 		}
 		if err := validateRoleConfig(name, r); err != nil {
 			return err

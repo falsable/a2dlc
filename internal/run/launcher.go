@@ -36,6 +36,9 @@ type LaunchSpec struct {
 	// SessionDir goes to /session (A2DLC_SESSION) for builders: it outlives the container, so the builder's next round can
 	// resume the agent session of the previous one instead of reading the repository again (RFC-0009 R1).
 	SessionDir string
+	// SetupDir goes to /setup:ro (A2DLC_SETUP) for builders when .a2dlc/run/setup exists: read-only orchestrator
+	// helpers (wrappers, maps, replay payloads) stay outside /work and git commits (factory-flq2).
+	SetupDir string
 }
 
 // LaunchResult is what the ledger needs from the launchRecord. Argv is the full docker command, mounts included: its
@@ -163,6 +166,9 @@ func (d DockerLauncher) Launch(ctx context.Context, r contract.Role, s LaunchSpe
 	}
 	if s.SessionDir != "" {
 		args = append(args, "-v", s.SessionDir+":/session", "-e", "A2DLC_SESSION=/session")
+	}
+	if s.SetupDir != "" {
+		args = append(args, "-v", s.SetupDir+":/setup:ro", "-e", "A2DLC_SETUP=/setup")
 	}
 	keys := map[string]bool{}
 	roleEnvFile := r.EnvFile
@@ -580,7 +586,7 @@ func killContainer(bin, name string) {
 // reserved are the variables Launch sets for every role: roles.<role>.env and env_file do not override them. The proxy
 // variables are among them, so a role cannot point its egress somewhere else.
 var reserved = map[string]bool{"HOME": true, "A2DLC_REQUEST": true, "A2DLC_RESPONSE": true, "A2DLC_ROLE": true, "A2DLC_STAGE": true, "A2DLC_TIMEOUT_S": true,
-	"A2DLC_SESSION": true, "A2DLC_EGRESS_CREDENTIAL_PROXY": true, "HTTPS_PROXY": true, "HTTP_PROXY": true, "NO_PROXY": true, "https_proxy": true, "http_proxy": true, "no_proxy": true}
+	"A2DLC_SESSION": true, "A2DLC_SETUP": true, "A2DLC_EGRESS_CREDENTIAL_PROXY": true, "HTTPS_PROXY": true, "HTTP_PROXY": true, "NO_PROXY": true, "https_proxy": true, "http_proxy": true, "no_proxy": true}
 
 type egressRoute struct {
 	Target    string            `json:"target"`
