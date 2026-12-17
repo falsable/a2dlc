@@ -87,7 +87,7 @@ Measured: a greenfield slice converges in **84–127 s** across 6–8 role conta
 - Python → [CrossHair](https://github.com/pschanely/CrossHair) symbolic execution (`diffbehavior`)
 - TypeScript → [fast-check](https://github.com/dubzzz/fast-check) property-based testing
 - PHP → [Eris](https://github.com/giorgiosironi/eris) property-based testing (image `a2dlc-engine-php:0.1`; top-level functions, static and instance methods, inputs from type hints)
-- Go → native engine (`engines/go`, image `a2dlc-engine-go:0.1`; `a2dlc install` does not add it, declare it under `engines` in `.a2dlc/config.json`)
+- Go → native engine (`engines/go`, image `a2dlc-engine-go:0.1`; auto-detected by `a2dlc install` when `go.mod` or `.go` files are present)
 - Any CLI → black-box I/O oracle (`engines/blackbox`)
 
 Plus test gates: *no-op test* detection (passes on the base tree), coverage precondition on changed lines, dependency allowlist. Output is `.a2dlc/verdict.json`, hash-bound to the Git tree it judged.

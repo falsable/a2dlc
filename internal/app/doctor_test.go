@@ -232,10 +232,10 @@ func TestDoctorEngines(t *testing.T) {
 		t.Errorf("engines.ok: %s", ok.Message)
 	}
 
-	// source no engine can examine (Go has none): warning, once per language
-	f = newDoctorFix(t, map[string]string{"pyproject.toml": "[project]\nname = \"x\"\n", "src/a.py": "x = 1\n", "cmd/main.go": "package main\n", "cmd/b.go": "package main\n"})
+	// source no engine can examine (Rust has none): warning, once per language
+	f = newDoctorFix(t, map[string]string{"pyproject.toml": "[project]\nname = \"x\"\n", "src/a.py": "x = 1\n", "cmd/main.rs": "fn main() {}\n", "cmd/b.rs": "fn b() {}\n"})
 	un := wantFinding(t, f.doctor(t), "engines.sources_uncovered", contract.DoctorWarning)
-	if un.Subject != "Go" || !strings.Contains(un.Message, "2 Go files") {
+	if un.Subject != "Rust" || !strings.Contains(un.Message, "2 Rust files") {
 		t.Errorf("uncovered finding: %+v", un)
 	}
 }
@@ -254,7 +254,7 @@ func TestDoctorDocker(t *testing.T) {
 	}
 
 	// nothing configured runs in a container: Docker is not asked
-	f = newDoctorFix(t, map[string]string{"cmd/main.go": "package main\n"})
+	f = newDoctorFix(t, map[string]string{"cmd/main.rs": "fn main() {}\n"})
 	d = f.doctor(t)
 	wantFinding(t, d, "docker.not_needed", contract.DoctorInfo)
 	if len(f.probe.asked) != 0 {
@@ -272,6 +272,15 @@ func TestDoctorSuggestsBuildingThePHPEngineImage(t *testing.T) {
 	f.probe.images[enginePHPImage] = false
 	miss := wantFinding(t, f.doctor(t), "images.missing", contract.DoctorBlocking)
 	if miss.Subject != enginePHPImage || !strings.Contains(miss.Fix, "engines/php") {
+		t.Errorf("missing finding: %+v", miss)
+	}
+}
+
+func TestDoctorSuggestsBuildingTheGoEngineImage(t *testing.T) {
+	f := newDoctorFix(t, map[string]string{"go.mod": "module example.com/x\n", "cmd/main.go": "package main\n"})
+	f.probe.images[engineGoImage] = false
+	miss := wantFinding(t, f.doctor(t), "images.missing", contract.DoctorBlocking)
+	if miss.Subject != engineGoImage || !strings.Contains(miss.Fix, "engines/go") {
 		t.Errorf("missing finding: %+v", miss)
 	}
 }

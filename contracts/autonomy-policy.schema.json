@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/falsable/a2dlc/main/contracts/autonomy-policy.schema.json",
+  "title": "Adaptive autonomy contraction policy (.a2dlc/autonomy.json, versioned, read from base)",
+  "description": "RFC-0015 (Draft). Governs automatic contraction of agent autonomy when production signals or consecutive gate escalations show drift, and the clean-slice cooldown required before restoring the base configuration. Read exclusively from the base commit, never from the candidate diff.",
+  "type": "object",
+  "properties": {
+    "schema_version": { "$ref": "defs.schema.json#/$defs/schema_version" },
+    "enabled": { "type": "boolean" },
+    "default_window_slices": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "description": "Default trailing window of slice runs inspected when evaluating rule triggers."
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+          },
+          "scope_globs": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "trigger": {
+            "type": "object",
+            "properties": {
+              "signal_alert": {
+                "type": "boolean",
+                "description": "When true, an alert arriving via a2dlc_intent_from_signal touching scope_globs triggers contraction immediately."
+              },
+              "max_consecutive_escalations": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Trigger contraction when at least this many consecutive runs touching scope_globs end in matching escalations."
+              },
+              "escalation_kinds": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "behavior_divergence",
+                    "test_without_teeth",
+                    "flaky_test",
+                    "uncovered_change",
+                    "mutant_survived",
+                    "protected_boundary",
+                    "builder_exhaustion",
+                    "consumer_broken",
+                    "destructive_migration",
+                    "lemma_failed",
+                    "check_failed"
+                  ]
+                },
+                "description": "Optional filter limiting which escalation kinds count toward max_consecutive_escalations. Absent: any listed escalation kind counts."
+              }
+            },
+            "required": ["signal_alert", "max_consecutive_escalations"],
+            "additionalProperties": false
+          },
+          "contract_actions": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "suspend_authorizations",
+                "force_n2",
+                "force_mutation",
+                "raise_criticality_one_step"
+              ]
+            },
+            "description": "Deterministic tightening applied while contracted: suspend matching .a2dlc/authorizations.json entries, route Stage 2 to N=2, force Stage 5 mutation, or raise criticality_effective by one step."
+          },
+          "cooldown_clean_slices": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Consecutive verified PASS slices (zero waivers, zero signal alerts) touching scope_globs required before restoring baseline autonomy."
+          },
+          "promotion_mode": {
+            "enum": ["restore_only", "propose_outside_tree"],
+            "description": "restore_only: only lifts the contraction back to the base config after cooldown. propose_outside_tree: may additionally emit an out-of-tree recommendation for a human; never edits .a2dlc/config.json or signs authorizations."
+          }
+        },
+        "required": ["id", "scope_globs", "trigger", "contract_actions", "cooldown_clean_slices", "promotion_mode"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["schema_version", "enabled", "default_window_slices", "rules"],
+  "additionalProperties": false
+}

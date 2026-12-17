@@ -901,6 +901,30 @@ func (a App) stubs(ctx context.Context, cfg contract.Config, in *gateInput, base
 	// engine claims (a black-box engine that does not do stub, over the same language).
 	var refused, refusedNotes []string
 	ask := func(engines []contract.EngineConfig, changed []string, modifiedOnly bool) {
+		if modifiedOnly {
+			if len(changed) == 0 {
+				return
+			}
+			type engineKey struct{ lang, image string }
+			seen := map[engineKey]bool{}
+			for _, e := range engines {
+				k := engineKey{e.Language, e.Image}
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				req := contract.Request{SchemaVersion: contract.SchemaVersion, Language: e.Language, BaseRef: in.baseSha,
+					BaseDir: "/base", CandidateDir: "/cand", ChangedFiles: changed, Budget: json.RawMessage("{}")}
+				t0 := time.Now()
+				resp, _, err := a.Runner.Stub(ctx, e, req, baseDir, candDir)
+				timerOf(ctx).engineOp("stub", time.Since(t0))
+				if err != nil {
+					continue
+				}
+				in.modified = append(in.modified, resp.ModifiedTests...)
+			}
+			return
+		}
 		byEngine, _ := verdict.Assign(engines, changed)
 		for _, i := range sortedIndexes(byEngine) {
 			e := engines[i]
@@ -911,7 +935,6 @@ func (a App) stubs(ctx context.Context, cfg contract.Config, in *gateInput, base
 			timerOf(ctx).engineOp("stub", time.Since(t0))
 			if err != nil {
 				switch {
-				case modifiedOnly:
 				case len(engines) > len(cfg.Engines) && i < len(cfg.Engines):
 					refused = append(refused, byEngine[i]...)
 					refusedNotes = append(refusedNotes, e.Language+": "+err.Error())
@@ -921,9 +944,6 @@ func (a App) stubs(ctx context.Context, cfg contract.Config, in *gateInput, base
 				continue
 			}
 			in.modified = append(in.modified, resp.ModifiedTests...)
-			if modifiedOnly {
-				continue
-			}
 			for f, b := range files {
 				in.stubs[f] = b
 			}
@@ -950,7 +970,10 @@ func (a App) stubs(ctx context.Context, cfg contract.Config, in *gateInput, base
 			oldTests = append(oldTests, f)
 		}
 	}
-	ask(engines, oldTests, true)
+	if len(oldTests) > 0 {
+		ask(engines, oldTests, true)
+	}
+	in.modified = unique(in.modified)
 	sort.Strings(in.symbols)
 	if len(notes) > 0 {
 		in.stubNote = "no stubs from " + strings.Join(notes, "; ")

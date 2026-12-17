@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "enabled": true,
+  "default_window_slices": 20,
+  "rules": [
+    {
+      "id": "billing-and-auth-guard",
+      "scope_globs": ["internal/billing/**", "internal/auth/**"],
+      "trigger": {
+        "signal_alert": true,
+        "max_consecutive_escalations": 1
+      },
+      "contract_actions": [
+        "suspend_authorizations",
+        "force_n2",
+        "force_mutation",
+        "raise_criticality_one_step"
+      ],
+      "cooldown_clean_slices": 5,
+      "promotion_mode": "propose_outside_tree"
+    }
+  ]
+}

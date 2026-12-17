@@ -17,6 +17,10 @@ An RFC is a written proposal to change what the protocol requires or what a cont
 | [0011](0011-blocking-checks-in-tier0.md) | Blocking checks that fire at stage:3 run in Tier 0 and their findings return to the Builder | Draft |
 | [0012](0012-cheap-tier0-findings-first.md) | A Tier 0 round the engines or the checks flag goes back to the Builder without waiting for the tests | Draft |
 | [0013](0013-stage-minus-one-names-its-runs.md) | Stage −1's runs of baseline_command get A2DLC_STAGE=-1, so a repo can run its own selection on the base | Draft |
+| [0014](0014-modified-tests-and-go-install.md) | Close the modified-tests NOP bypass and wire the Go engine in install | Draft |
+| [0015](0015-adaptive-autonomy-contraction.md) | Adaptive autonomy contraction from execution evidence | Draft |
+| [0016](0016-deterministic-traceability-matrix.md) | Deterministic intent-to-oracle traceability matrix | Draft |
+| [0017](0017-statistical-eval-oracle-and-entropos-loop.md) | Statistical evaluation oracle for AI code and closed-loop Entropos routing | Draft |
 
 ## What needs an RFC
 

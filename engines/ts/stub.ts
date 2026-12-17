@@ -214,10 +214,80 @@ export function stubOf(baseText: string | null, candText: string, file: string):
   return { text: `${prefix}${HEADER}\n${out.join('\n')}\n`, symbols, unstubbed: [...unstubbed].sort() };
 }
 
+const SUITE_FNS = new Set(['describe', 'suite']);
+const TEST_FNS = new Set(['test', 'it']);
+const MODIFIER_PROPS = new Set(['only', 'skip', 'concurrent', 'sequential', 'todo']);
+
+function callRole(expr: ts.Expression): 'suite' | 'test' | null {
+  let name: string | null = null;
+  if (ts.isIdentifier(expr)) {
+    name = expr.text;
+  } else if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression) && MODIFIER_PROPS.has(expr.name.text)) {
+    name = expr.expression.text;
+  }
+  if (!name) return null;
+  if (SUITE_FNS.has(name)) return 'suite';
+  if (TEST_FNS.has(name)) return 'test';
+  return null;
+}
+
+function stringTitle(arg: ts.Expression | undefined): string | null {
+  if (!arg) return null;
+  if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) return arg.text;
+  return null;
+}
+
+function collectTestBodies(sf: ts.SourceFile): Map<string, string> {
+  const printer = ts.createPrinter({ removeComments: true });
+  const out = new Map<string, string>();
+  const stack: string[] = [];
+
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const role = callRole(node.expression);
+      const title = stringTitle(node.arguments[0]);
+      if (role && title !== null) {
+        const fn = node.arguments.slice(1).find((a) => ts.isArrowFunction(a) || ts.isFunctionExpression(a));
+        if (role === 'suite') {
+          stack.push(title);
+          if (fn) ts.forEachChild(fn, visit);
+          else ts.forEachChild(node, visit);
+          stack.pop();
+          return;
+        }
+        if (role === 'test' && fn) {
+          const key = stack.length > 0 ? `${stack.join(' > ')} > ${title}` : title;
+          const normalized = printer.printNode(ts.EmitHint.Unspecified, fn, sf).replace(/\s+/g, ' ').trim();
+          out.set(key, normalized);
+          return;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  ts.forEachChild(sf, visit);
+  return out;
+}
+
+// Existing testcases whose body changed between base and candidate, formatted as `<file>::<name>` (or `<file>::<suite> > <name>`).
+export function modifiedTestsOf(baseText: string, candText: string, file: string): string[] {
+  const baseTests = collectTestBodies(parse(baseText, file));
+  const candTests = collectTestBodies(parse(candText, file));
+  const modified = new Set<string>();
+  for (const [key, candBody] of candTests) {
+    if (baseTests.has(key) && baseTests.get(key) !== candBody) {
+      modified.add(`${file}::${key}`);
+    }
+  }
+  return [...modified].sort();
+}
+
 // Writes /io/stubs/<file> for each changed file and /io/response.json (contracts/engine-stub-response.schema.json).
 export function main(req: StubRequest, io: string): void {
   const stubbed: Array<{ file: string; symbols: string[] }> = [];
   const unstubbed = new Set<string>();
+  const modifiedTests = new Set<string>();
   let body: Record<string, unknown>;
   try {
     for (const file of req.changed_files) {
@@ -232,6 +302,9 @@ export function main(req: StubRequest, io: string): void {
         unstubbed.add(`unparseable: ${file}`);
         continue;
       }
+      if (baseText !== null) {
+        for (const m of modifiedTestsOf(baseText, candText, file)) modifiedTests.add(m);
+      }
       const r = stubOf(baseText, candText, file);
       for (const u of r.unstubbed) unstubbed.add(u);
       if (r.text === null) continue;
@@ -240,7 +313,14 @@ export function main(req: StubRequest, io: string): void {
       writeFileSync(dest, r.text, 'utf-8');
       stubbed.push({ file, symbols: r.symbols });
     }
-    body = { schema_version: 1, stubbed, unstubbed: [...unstubbed].sort(), error: null };
+    const sortedModified = [...modifiedTests].sort();
+    body = {
+      schema_version: 1,
+      stubbed,
+      unstubbed: [...unstubbed].sort(),
+      ...(sortedModified.length > 0 ? { modified_tests: sortedModified } : {}),
+      error: null,
+    };
   } catch (e) {
     body = { schema_version: 1, stubbed: [], unstubbed: [], error: `stub crashed: ${(e as Error).message ?? String(e)}`.slice(0, 300) };
   }

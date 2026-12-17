@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "rag-retrieval-eval",
+  "dataset_sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  "cases_n": 25,
+  "seed": 42,
+  "verdict": "FAIL",
+  "reason": "citation_precision regressed beyond max_regression (0.05)",
+  "metrics": [
+    {
+      "name": "recall@5",
+      "direction": "higher_is_better",
+      "base": 0.76,
+      "candidate": 0.76,
+      "ci95": { "low": 0.566, "high": 0.885 },
+      "min_floor": 0.7,
+      "max_regression": 0.05,
+      "status": "PASS"
+    },
+    {
+      "name": "citation_precision",
+      "direction": "higher_is_better",
+      "base": 0.68,
+      "candidate": 0.52,
+      "ci95": { "low": 0.335, "high": 0.700 },
+      "min_floor": 0.65,
+      "max_regression": 0.05,
+      "status": "FAIL"
+    }
+  ]
+}

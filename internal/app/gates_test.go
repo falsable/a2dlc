@@ -1056,6 +1056,71 @@ func TestChangedBodiesNamesTestsLikeTheEngineDoes(t *testing.T) {
 	}
 }
 
+func TestChangedBodiesMatchesGoAndTSJUnit(t *testing.T) {
+	mk := func(file, class, name string) junit.Case {
+		return junit.Case{File: file, Classname: class, Name: name, Status: "passed"}
+	}
+	goSub := mk("", "github.com/falsable/demo/internal/pkg", "TestCalc/neg")
+	goOtherPkg := mk("", "github.com/falsable/demo/internal/other", "TestCalc")
+	goUntouched := mk("", "github.com/falsable/demo/internal/pkg", "TestKeep")
+	tsCase := mk("", "tests/calc.test.ts", "calc > adds")
+	phpCase := mk("tests/CalcTest.php", `App\Tests\CalcTest`, "testAdds")
+
+	own := mapOf(goSub, goOtherPkg, goUntouched, tsCase, phpCase)
+	got := changedBodies(own,
+		[]string{"internal/pkg/calc_test.go", "tests/calc.test.ts", "tests/CalcTest.php"},
+		[]string{
+			"internal/pkg/calc_test.go::TestCalc",
+			"tests/calc.test.ts::calc > adds",
+			"tests/CalcTest.php::CalcTest::testAdds",
+		})
+	if !got[goSub.ID()] || got[goOtherPkg.ID()] || got[goUntouched.ID()] || !got[tsCase.ID()] || !got[phpCase.ID()] {
+		t.Fatalf("unexpected match set: %v", got)
+	}
+}
+
+type stubFilesRecorder struct {
+	*fakeEngine
+	seen [][]string
+}
+
+func (s *stubFilesRecorder) Stub(ctx context.Context, e contract.EngineConfig, req contract.Request, baseDir, candDir string) (contract.StubResponse, map[string][]byte, error) {
+	s.mu.Lock()
+	s.seen = append(s.seen, append([]string(nil), req.ChangedFiles...))
+	s.mu.Unlock()
+	return s.fakeEngine.Stub(ctx, e, req, baseDir, candDir)
+}
+
+// RFC-0014: modified existing tests under tests/** must be dispatched to Stub even when engine.paths covers only src/**.
+func TestStubsDispatchesOldTestsOutsideSourcePaths(t *testing.T) {
+	const cfg = `{"schema_version":1,"engines":[{"language":"python","image":"fake","paths":["src/**/*.py"],"budget":{}}],` +
+		`"tests":{"image":"fake","paths":["tests/**"],"source_paths":["src/**"],"command":"nop","baseline_command":"baseline"}}`
+	a, dir := testsOnlyRepo(t, cfg)
+	rec := &stubFilesRecorder{fakeEngine: &fakeEngine{modified: []string{"tests/a.t::old"}}}
+	a.Runner = rec
+	a.Tests.(*fakeTests).module = true
+	write(t, dir, "tests/a.t", "old passed\nprevious failed\n")
+	v, err := a.Check(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, judged := testsOf(v)["old"]
+	if !judged || got.Verdict != contract.INCONCLUSIVE || v.Verdict == contract.PASS {
+		t.Fatalf("expected INCONCLUSIVE on weakened existing test, got v=%s test=%+v", v.Verdict, got)
+	}
+	sawOldTest := false
+	for _, batch := range rec.seen {
+		for _, f := range batch {
+			if f == "tests/a.t" {
+				sawOldTest = true
+			}
+		}
+	}
+	if !sawOldTest {
+		t.Fatalf("Stub never received tests/a.t when engine.paths excluded tests/**: %v", rec.seen)
+	}
+}
+
 const modifiedTestsConfig = `{"schema_version":1,"engines":[],"tests":{"image":"fake","paths":["tests/**"],"source_paths":["src/**"],"command":"nop","baseline_command":"baseline",` +
 	`"stub_engine":{"language":"typescript","image":"fake","paths":["src/lib/**","tests/**"],"budget":{}}}}`
 
