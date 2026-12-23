@@ -1201,6 +1201,7 @@ POLICY_DEFAULTS = {"forbidden_imports": [], "require_header": False, "max_comple
 REFLECTION = {"eval", "exec", "__import__"}
 DYNAMIC_ATTRIBUTE = {"getattr", "setattr", "delattr"}
 MYPY_TIMEOUT_S = 120
+MYPY_LINE_REF = re.compile(r"\bline \d+")  # 'Name "x" already defined on line 12' moves with the code above it
 MYPY_LINE = re.compile(r"^(?P<file>[^:\n]+):(?P<line>\d+)(?::\d+)?: error: (?P<msg>.*)$", re.M)
 
 
@@ -1473,10 +1474,12 @@ def findings_typecheck(base: Path, cand: Path, files: list[str]) -> list[dict]:
     for f in files:
         previous: dict[str, int] = {}
         for _, msg in base_result.get(f, []):
-            previous[msg] = previous.get(msg, 0) + 1
+            key = MYPY_LINE_REF.sub("line N", msg)
+            previous[key] = previous.get(key, 0) + 1
         for line, msg in sorted(cand_result.get(f, [])):
-            if previous.get(msg, 0) > 0:
-                previous[msg] -= 1
+            key = MYPY_LINE_REF.sub("line N", msg)
+            if previous.get(key, 0) > 0:
+                previous[key] -= 1
                 continue
             out.append({"kind": "typecheck", "file": f, "line": line, "message": msg[:300]})
     return out

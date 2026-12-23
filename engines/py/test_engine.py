@@ -225,6 +225,17 @@ class SideEffects(unittest.TestCase):
         self.assertEqual([h["kind"] for h in engine.findings_policy(None, text, "m.py", policy)], ["policy"])
 
 
+class TypecheckAgainstTheBase(unittest.TestCase):
+    def test_a_redefinition_that_only_moved_is_not_new(self):
+        base = {"m.py": [(20, 'Name "x" already defined on line 10  [no-redef]')]}
+        cand = {"m.py": [(26, 'Name "x" already defined on line 16  [no-redef]'), (30, 'Name "x" already defined on line 16  [no-redef]')]}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(engine, "_mypy", side_effect=[cand, base]):
+            Path(d, "m.py").write_text("", encoding="utf-8")
+            found = engine.findings_typecheck(Path(d), Path(d), ["m.py"])
+        self.assertEqual([f["line"] for f in found], [30])
+        self.assertIn("on line 16", found[0]["message"])
+
+
 class TypeDeadBranches(Directory):
     """Type-guaranteed dead branches: mypy --warn-unreachable, one run per mutate call (protocol §5 Stage 5, step 2)."""
     NARROWED = "def f(x: int) -> int:\n    if isinstance(x, int):\n        return x + 1\n    return x - 1\n"
