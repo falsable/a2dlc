@@ -289,6 +289,7 @@ func (m *Machine) tier0SinBuilder(ctx context.Context) (string, string, string, 
 type stage3Timing struct {
 	Role           string            `json:"role"`
 	Round          int               `json:"round"`
+	Started        string            `json:"started,omitempty"` // a step that begins: a run killed inside it still says where it was
 	BuilderMs      int64             `json:"builder_ms,omitempty"`
 	ReviewMs       int64             `json:"review_ms,omitempty"`
 	Tier0Ms        int64             `json:"tier0_ms,omitempty"`
@@ -303,6 +304,17 @@ func (s stage3Timing) log() {
 	}
 	b, _ := json.Marshal(s)
 	fmt.Fprintf(os.Stderr, "a2dlc-timings %s\n", b)
+}
+
+// resetTo empties dir and fills it again.
+func resetTo(dir string, fill func() error) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return fill()
 }
 
 // build runs the builder → Tier 0 loop of a builder with its own /work, freshly exported from the base. tier0Artifact is
@@ -360,13 +372,7 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 			_, err := m.writeArtifact(tier0Artifact, *next)
 			return err
 		}
-		if err := os.RemoveAll(work); err != nil {
-			return err
-		}
-		if err := os.MkdirAll(work, 0o755); err != nil {
-			return err
-		}
-		if err := m.app.Repo.Export(bestTree, work); err != nil {
+		if err := resetTo(work, func() error { return m.app.Repo.Export(bestTree, work) }); err != nil {
 			return err
 		}
 		roundNotes = append(roundNotes, fmt.Sprintf("deming-ratchet: round %d regressed (defect score %d > %d from round %d); restored /work to round %d candidate", round, score, bestScore, bestRound, bestRound))
@@ -385,7 +391,34 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 		unreviewed []string
 	}
 	tier0Cache := map[string]cachedTier0{}
-	for round := 1; round <= lastRound; round++ {
+	key, err := m.keptKey(role, in)
+	if err != nil {
+		return buildResult{}, err
+	}
+	kept, err := m.takeKept(role, key, lastRound)
+	if err != nil {
+		return buildResult{}, err
+	}
+	firstRound := 1
+	if kept != nil {
+		if err := resetTo(work, func() error { return m.app.Repo.Export(kept.Tree, work) }); err != nil {
+			// the tree is gone from the object store: build afresh
+			kept = nil
+			if err := resetTo(work, func() error { return m.app.Repo.Export(m.baseSha, work) }); err != nil {
+				return buildResult{}, err
+			}
+		} else {
+			firstRound = kept.Round
+			roundNotes = append(roundNotes, fmt.Sprintf("round %d was already built when the previous run was cut; its tree is judged without building it again", kept.Round))
+		}
+	}
+	defer func() {
+		// a decided round is not kept; a cut or failed stage keeps it for the next run
+		if err == nil && c.status != contract.StageFailed {
+			m.dropKept(role)
+		}
+	}()
+	for round := firstRound; round <= lastRound; round++ {
 		cfg, maxRounds := (*contract.Role)(nil), in.rounds
 		if round > in.rounds {
 			cfg, maxRounds, inTierUp = tierUp, round, true
@@ -411,15 +444,21 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 			EngineLanguage: in.engineLanguage, Paradigm: paradigm, Critical: in.critical}
 		roundStart := time.Now()
 		rctx := withRoundsLeft(ctx, lastRound-round+1)
-		invocation, err := m.invokeRole(rctx, role, cfg, "3", pl, work)
-		if err != nil {
-			return buildResult{}, err
+		resumed := kept
+		kept = nil
+		var invocation Invocation
+		if resumed == nil {
+			if invocation, err = m.invokeRole(rctx, role, cfg, "3", pl, work); err != nil {
+				return buildResult{}, err
+			}
 		}
 		timing := stage3Timing{Role: role, Round: round, BuilderMs: time.Since(roundStart).Milliseconds()}
 		reviewStart := time.Now()
 		var resp contract.BuilderResponse
 		noAnswer := ""
 		switch {
+		case resumed != nil:
+			resp, noAnswer = resumed.Response, resumed.NoAnswer
 		case invocation.AuthErr != "":
 			return buildResult{status: contract.StageFailed, reason: "authentication failed (not retried): " + invocation.AuthErr}, nil
 		case invocation.Response == nil:
@@ -501,6 +540,11 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 		extra := in.extra
 		extra.Tests = true
 		timing.ReviewMs = time.Since(reviewStart).Milliseconds()
+		if resumed == nil {
+			if _, err := m.writeArtifact(keptName(role), keptRound{Key: key, Tree: tree, Round: round, Response: resp, NoAnswer: noAnswer}); err != nil {
+				return buildResult{}, err
+			}
+		}
 		var res contract.Tier0Response
 		var unreviewed []string
 		if cached, ok := tier0Cache[tree]; ok {
@@ -510,6 +554,7 @@ func (m *Machine) build(ctx context.Context, role, tier0Artifact string, in buil
 		} else {
 			tctx, tier0Timings := app.WithTimings(ctx)
 			tier0Start := time.Now()
+			stage3Timing{Role: role, Round: round, Started: "tier0"}.log()
 			res, unreviewed, err = m.app.Tier0With(tctx, m.baseSha, tree, in.probes, extra)
 			timing.Tier0Ms, timing.Tier0 = time.Since(tier0Start).Milliseconds(), tier0Timings()
 			timing.log()

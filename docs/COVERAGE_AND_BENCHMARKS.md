@@ -433,6 +433,8 @@ deterministic gates over what `config.integration` declares, and the delivery pl
   specifiers' divergence) or a specifier or Inquisitor that refuses; in Stage 1.5, CB-02a (an unsatisfiable contract),
   `a2dlc-lint` errors or a back-translation mismatch; in Stage 3, CB-04, Tier 0 that does not converge, or a builder
   that refuses or changes nothing; in Stage 4 with `N=2`, CB-01 between the two builders.
+- **A builder round is paid once.** The tree of a round is noted in `kept_round_<role>.json` before Tier 0 judges it. A run cut
+  there resumes by judging that tree, without calling the builder, up to 3 times; a round that was decided is not kept.
 - **How far a run climbs is config, read from the base.** `config.rung`: `mutation` (the default) runs Stage 4 with the
   Saboteur and then Stage 5; `critical_code` runs the Saboteur, the Stage 4 fuzzing round and Stage 5 only when a changed
   file matches `config.critical_code` or the route's effective criticality is above `low`; `gates` stops at the oracle,
