@@ -2146,12 +2146,12 @@ def intra_callers(fns: dict[str, ast.AST]) -> dict[str, int]:
 
 def workers_of(budget: dict) -> int:
     """budget.workers, at least 1 and at most MAX_WORKERS. Each worker runs its own CrossHair process, and the engine
-    container has 1 GB in total (engine.go). MAX_WORKERS is 2: the largest count that one real pair ran with (verdicts
-    equal to workers=1). No memory was measured per worker, so a higher bound needs that measurement first."""
+    container has 1 GB in total (engine.go). MAX_WORKERS is 4: the largest count measured. A real pair of 12 functions took
+    175 s and 284 MiB with 1 worker, 111 s and 290 MiB with 2, 81 s and 475 MiB with 4 (cpus 4), with equal verdicts."""
     return min(max(int(budget.get("workers") or 1), 1), MAX_WORKERS)
 
 
-MAX_WORKERS = 2
+MAX_WORKERS = 4
 
 
 def diff(req: dict, clock=time.monotonic) -> int:

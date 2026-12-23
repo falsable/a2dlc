@@ -387,7 +387,7 @@ class Budget(Directory):
 
     def test_workers_are_clamped_to_the_memory_bound(self):
         self.assertEqual([engine.workers_of({"workers": w}) for w in (None, 0, 1, 2, 100)], [1, 1, 1, 2, engine.MAX_WORKERS])
-        self.assertEqual(engine.MAX_WORKERS, 2)
+        self.assertEqual(engine.MAX_WORKERS, 4)
 
 
 class AstEquivalent(Directory):
