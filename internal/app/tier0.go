@@ -285,6 +285,8 @@ func (a App) testsTier0(ctx context.Context, resp contract.Tier0Response, cfg co
 		return resp, fmt.Errorf("this binary has no test runner: config.tests cannot review %s", strings.Join(unique(files), ", "))
 	}
 	cov := &accumulated{}
+	base, stopBase := a.tier0Base(ctx, cfg, baseSha, tree, files)
+	defer stopBase()
 	c, err := a.tier0Run(ctx, cfg, baseSha, tree, files, cov, export, baseDir, candDir)
 	if err == nil && len(c.cases) == 0 {
 		err = fmt.Errorf("the run reported no testcase (exit %d): %s", c.exit, c.log)
@@ -299,11 +301,10 @@ func (a App) testsTier0(ctx context.Context, resp contract.Tier0Response, cfg co
 		}
 	}
 	sort.Strings(ids)
-	if len(ids) > 0 && baseSha != "" && cfg.Tests.BaselineCommand != "" {
-		changedTests, _ := partition(cfg.Tests.Paths, unique(files))
-		if cfg.Tests.Tier0Command == contract.Tier0CommandBaseline ||
-			(cfg.Tests.Tier0Command == contract.Tier0CommandChangedTests && len(changedTests) == 0) {
-			ids = a.filterPreexistingBaseReds(ctx, cfg, baseSha, files, c.cases, ids)
+	if base != nil {
+		// waited for with no red too: Stage 4 needs it, and would run it again if it were cancelled here
+		if b := <-base; b.err == nil {
+			ids = dropBaseReds(cfg, files, c.cases, b.r.cases, ids)
 		}
 	}
 	for i, id := range ids {
@@ -409,38 +410,58 @@ func (a App) tier0Run(ctx context.Context, cfg contract.Config, baseSha, tree st
 	return c, err
 }
 
-// filterPreexistingBaseReds drops red testcases that already fail on baseSha when they belong to unchanged test files,
-// so Tier 0 only feeds regressions or failing new/changed tests back to the builder (Stage 4's baseline gate performs
-// the authoritative comparison anyway). Fail-closed: any error verifying baseSha leaves ids unchanged.
-func (a App) filterPreexistingBaseReds(ctx context.Context, cfg contract.Config, baseSha string, files []string, candCases map[string]junit.Case, ids []string) []string {
-	changedTests, sources := partition(cfg.Tests.Paths, unique(files))
+type baseRun struct {
+	r   run
+	err error
+}
+
+// tier0Base starts baseline_command on the base next to the candidate's run, or returns nil when Tier 0 does not run
+// baseline_command. Both take minutes on a large repo, Stage 4's baseline gate needs this same run, and it is asked for as
+// that gate asks for it, so the cache answers there. stop cancels it and waits until it ended.
+func (a App) tier0Base(ctx context.Context, cfg contract.Config, baseSha, tree string, files []string) (<-chan baseRun, func()) {
+	none := func() {}
+	if baseSha == "" || cfg.Tests.BaselineCommand == "" {
+		return nil, none
+	}
+	changedTests, _ := partition(cfg.Tests.Paths, unique(files))
+	if cfg.Tests.Tier0Command != contract.Tier0CommandBaseline &&
+		(cfg.Tests.Tier0Command != contract.Tier0CommandChangedTests || len(changedTests) > 0) {
+		return nil, none
+	}
+	changed, _, err := a.Repo.Changed(baseSha, tree)
+	if err != nil {
+		return nil, none
+	}
+	tests, sources := partition(cfg.Tests.Paths, changed)
 	if len(sources) == 0 {
-		return ids
-	}
-	changedSet := changedTestSet(changedTests)
-	needsBaseCheck := false
-	for _, id := range ids {
-		if !isInChangedTests(candCases[id], changedSet) {
-			needsBaseCheck = true
-			break
-		}
-	}
-	if !needsBaseCheck {
-		return ids
+		return nil, none
 	}
 	digest, err := a.imageDigest(ctx, cfg.Tests.Image)
 	if err != nil || digest == "" {
-		return ids
+		return nil, none
 	}
-	in := gateInput{cfg: *cfg.Tests, baseSha: baseSha, tree: baseSha, sources: sources}
-	baseRun, _, err := a.suite(ctx, in, cfg.Tests.BaselineCommand, baseSha, digest, envTests(nil, sources))
-	if err != nil {
-		return ids
-	}
+	inBase := a.testsInBase(baseSha, tests)
+	in := gateInput{cfg: *cfg.Tests, baseSha: baseSha, tree: tree, tests: inBase, sources: sources}
+	bctx, cancel := context.WithCancel(ctx)
+	out, ended := make(chan baseRun, 1), make(chan struct{})
+	go func() {
+		defer close(ended)
+		r, _, err := a.suite(bctx, in, cfg.Tests.BaselineCommand, baseSha, digest, envTests(inBase, sources))
+		out <- baseRun{r, err}
+	}()
+	return out, func() { cancel(); <-ended }
+}
+
+// dropBaseReds drops red testcases that already fail on the base when they belong to unchanged test files, so Tier 0
+// only feeds regressions or failing new/changed tests back to the builder (Stage 4's baseline gate performs the
+// authoritative comparison anyway).
+func dropBaseReds(cfg contract.Config, files []string, candCases, baseCases map[string]junit.Case, ids []string) []string {
+	changedTests, _ := partition(cfg.Tests.Paths, unique(files))
+	changedSet := changedTestSet(changedTests)
 	kept := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if !isInChangedTests(candCases[id], changedSet) {
-			if bc, ok := baseRun.cases[id]; ok && junit.Red(bc.Status) {
+			if bc, ok := baseCases[id]; ok && junit.Red(bc.Status) {
 				continue
 			}
 		}

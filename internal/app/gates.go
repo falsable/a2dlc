@@ -577,6 +577,17 @@ func judgeNOP(candidate, own map[string]junit.Case, changed map[string]bool, nop
 // baselineJudge judges the baseline once NOP has judged its own tests.
 type baselineJudge func(alreadyJudged map[string]bool) (contract.Gate, []contract.TestResult)
 
+// testsInBase are the test files that also exist on the base.
+func (a App) testsInBase(baseSha string, tests []string) []string {
+	var out []string
+	for _, f := range tests {
+		if _, err := a.Repo.Blob(baseSha, f); err == nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // gateBaseline starts baseline_command on the base (cache keyed by base and selection) and on the candidate, and returns
 // their judgement: each new red is re-run k times on both sides before blocking. The two runs need nothing from the stubs or
 // from NOP, so they start now and overlap them; the judgement waits for them and for the ids NOP judged, and re-runs in
@@ -592,12 +603,7 @@ func (a App) gateBaseline(ctx context.Context, in gateInput) baselineJudge {
 	if len(in.tests)+len(in.sources) == 0 {
 		return done(contract.Gate{Status: contract.GateNotApplicable, Reason: "nothing changed"})
 	}
-	var inBase []string
-	for _, f := range in.tests {
-		if _, err := a.Repo.Blob(in.baseSha, f); err == nil {
-			inBase = append(inBase, f)
-		}
-	}
+	inBase := a.testsInBase(in.baseSha, in.tests)
 	baseIn := in
 	baseIn.tests = inBase
 	baseEnv := envTests(inBase, in.sources)

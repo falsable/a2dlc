@@ -3,7 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -341,6 +344,37 @@ func (*digestScriptedTests) ImageDigest(context.Context, string) (string, error)
 	return fakeTestsDigest, nil
 }
 
+// treeTests answers by the tree it runs on: the candidate's src/lib/f.ts says f = 2. With together set, a run waits for
+// that many to be in flight; alone says one gave up waiting.
+type treeTests struct {
+	mu              sync.Mutex
+	candidate, base engine.TestRun
+	together, runs  int
+	alone           bool
+}
+
+func (f *treeTests) ImageDigest(context.Context, string) (string, error) { return "sha256:x", nil }
+
+func (f *treeTests) RunTests(_ context.Context, _ contract.TestsConfig, _ string, _ map[string]string, tree string) (engine.TestRun, error) {
+	f.mu.Lock()
+	f.runs++
+	f.mu.Unlock()
+	for t0 := time.Now(); ; time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		ok := f.runs >= f.together
+		f.alone = f.alone || !ok && time.Since(t0) > 5*time.Second
+		alone := f.alone
+		f.mu.Unlock()
+		if ok || alone {
+			break
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(tree, "src/lib/f.ts")); strings.Contains(string(b), "f = 2") {
+		return f.candidate, nil
+	}
+	return f.base, nil
+}
+
 // With tier0_command "baseline" and a configured baseline_command, red testcases in unchanged test files that already
 // fail on baseSha are filtered out of Tier 0 findings, while regressions (green on base, red on candidate) and
 // failing changed/new tests are still returned to the builder.
@@ -355,26 +389,24 @@ func TestTier0IgnoresPreexistingBaseReds(t *testing.T) {
 	git(t, dir, "commit", "-qm", "preexisting and regression baseline")
 
 	// 1. Only an unchanged preexisting base red fails on candidate -> filtered out (OK=true).
-	st := &digestScriptedTests{scriptedTests: &scriptedTests{script: []engine.TestRun{
-		junitRun(1, "tests.pre test_pre:missing git"),
-		junitRun(1, "tests.pre test_pre:missing git"),
-	}}}
+	st := &treeTests{candidate: junitRun(1, "tests.pre test_pre:missing git"), base: junitRun(1, "tests.pre test_pre:missing git"), together: 2}
 	a.Tests = st
 	candPreOnly := candidateOf(t, a, map[string]string{"src/lib/f.ts": "export const f = 2\nIMPL old\n"})
 	r, _, err := a.Tier0With(context.Background(), "HEAD", candPreOnly, nil, withTests)
 	if err != nil || !r.OK || !r.Reviewed || len(r.Findings) != 0 {
 		t.Fatalf("preexisting-only red: err=%v r=%+v", err, r)
 	}
-	if len(st.cmds) != 2 || st.envs[1]["A2DLC_TESTS"] != "" {
-		t.Fatalf("expected candidate baseline + base baseline without A2DLC_TESTS, got cmds=%v envs=%v", st.cmds, st.envs)
+	if st.runs != 2 || st.alone {
+		t.Fatalf("the base's run waited for the candidate's: %d runs", st.runs)
+	}
+	if r, _, err = a.Tier0With(context.Background(), "HEAD", candPreOnly, nil, withTests); err != nil || !r.OK || st.runs != 2 {
+		t.Fatalf("both runs come from the cache afterwards: err=%v r=%+v runs=%d", err, r, st.runs)
 	}
 
 	// 2. Same preexisting red PLUS a real regression (passes on base) PLUS a new failing test -> only regression + new fail kept.
 	t.Setenv("A2DLC_CACHE_DIR", t.TempDir())
-	st2 := &digestScriptedTests{scriptedTests: &scriptedTests{script: []engine.TestRun{
-		junitRun(1, "tests.pre test_pre:missing git", "tests.reg test_reg:broke", "tests.new test_new:fail new"),
-		junitRun(1, "tests.pre test_pre:missing git", "tests.reg test_reg"),
-	}}}
+	st2 := &treeTests{candidate: junitRun(1, "tests.pre test_pre:missing git", "tests.reg test_reg:broke", "tests.new test_new:fail new"),
+		base: junitRun(1, "tests.pre test_pre:missing git", "tests.reg test_reg")}
 	a.Tests = st2
 	candMixed := candidateOf(t, a, map[string]string{
 		"src/lib/f.ts": "export const f = 2\nIMPL old\n",
@@ -463,10 +495,7 @@ func TestTier0ChangedTestsRunsOnlyChangedTestsAndFallsBackWhenNone(t *testing.T)
 	}
 
 	// 2. Source-only change (no test file changed): falls back to baseline and still filters preexisting base reds.
-	st2 := &digestScriptedTests{scriptedTests: &scriptedTests{script: []engine.TestRun{
-		junitRun(1, "tests.pre test_pre:preexisting"),
-		junitRun(1, "tests.pre test_pre:preexisting"),
-	}}}
+	st2 := &treeTests{candidate: junitRun(1, "tests.pre test_pre:preexisting"), base: junitRun(1, "tests.pre test_pre:preexisting")}
 	a.Tests = st2
 	candSourceOnly := candidateOf(t, a, map[string]string{
 		"src/lib/f.ts": "export const f = 2\nIMPL old\n",
@@ -475,7 +504,7 @@ func TestTier0ChangedTestsRunsOnlyChangedTestsAndFallsBackWhenNone(t *testing.T)
 	if err != nil || !r2.OK || !r2.Reviewed || len(r2.Findings) != 0 {
 		t.Fatalf("source-only fallback: err=%v r=%+v", err, r2)
 	}
-	if len(st2.cmds) != 2 || st2.cmds[0] != "baseline" || st2.cmds[1] != "baseline" {
-		t.Fatalf("expected baseline fallback + base filter run, got cmds=%v", st2.cmds)
+	if st2.runs != 2 {
+		t.Fatalf("expected baseline fallback + base filter run, got %d runs", st2.runs)
 	}
 }
