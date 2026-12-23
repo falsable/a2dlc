@@ -1084,6 +1084,34 @@ class ProcessGlobalRegistries(unittest.TestCase):
         self.assertNotIn("Duplicated timeseries", out)
 
 
+class SameRefusal(unittest.TestCase):
+    OLD = """raises TypeError("_cap() got an unexpected keyword argument 'args'")"""
+
+    def test_only_the_name_of_the_function_differs(self):
+        self.assertTrue(engine.same_refusal(self.OLD, self.OLD.replace("_cap()", "cap()")))
+        self.assertTrue(engine.same_refusal("raises TypeError('f() takes 1 positional argument but 2 were given')",
+                                            "raises TypeError('A.g() takes 1 positional argument but 2 were given')"))
+
+    def test_any_other_difference_is_still_one(self):
+        for new in (self.OLD.replace("'args'", "'kwargs'"), self.OLD.replace("TypeError", "ValueError"),
+                    "raises TypeError('cap() is closed')", "returns None", self.OLD.replace("got an", "missing an")):
+            self.assertFalse(engine.same_refusal(self.OLD, new), new)
+        self.assertFalse(engine.same_refusal("raises TypeError('f() is closed')", "raises TypeError('g() is closed')"))
+        self.assertFalse(engine.same_refusal("returns 1", "returns 1"))
+
+    def test_the_shrink_script_carries_the_same_rule(self):
+        self.assertIn("def same_refusal(", engine.SHRINK_SCRIPT)
+        compile(engine.SHRINK_SCRIPT, "shrink", "exec")
+
+
+class RunTimeout(unittest.TestCase):
+    def test_each_stream_of_a_timeout_may_be_none_bytes_or_text(self):
+        for out, err, want in ((None, b"tail", "tail"), (b"head", None, "head"), ("a", b"b", "ab"), (None, None, "")):
+            cut = engine.subprocess.TimeoutExpired(["x"], 1, output=out, stderr=err)
+            with mock.patch.object(engine.subprocess, "run", side_effect=cut):
+                self.assertEqual(engine.run(["x"], 1), (None, want))
+
+
 def code(*lines):
     return "\n".join(lines) + "\n"
 

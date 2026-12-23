@@ -489,8 +489,8 @@ def run(cmd: list[str], timeout: float) -> tuple[int | None, str]:
                                 "HOME": "/tmp"})
         return r.returncode, (r.stdout + r.stderr)
     except subprocess.TimeoutExpired as e:
-        output = (e.stdout or b"") + (e.stderr or b"") if isinstance(e.stdout, bytes) else (e.stdout or "") + (e.stderr or "")
-        return None, output if isinstance(output, str) else output.decode("utf-8", "replace")
+        # each stream is None, bytes or str on its own
+        return None, "".join(s.decode("utf-8", "replace") if isinstance(s, bytes) else s or "" for s in (e.stdout, e.stderr))
 
 
 # Importing agencia-ia's app/core/deps.py ends in `fcntl.ioctl(0, TIOCGWINSZ)` (a library asking for the terminal size), and
@@ -595,6 +595,9 @@ def compare(file: str, mod: str, n: str, fn: ast.AST, rc_imp: int | None, out_im
     elif m_dif and is_async and "Suspended" in m_dif["old"] + m_dif["new"]:
         inconclusive(f"the two versions differ only in a call that did not finish within {asyncdrive.STEP_TIMEOUT_S:g} s "
                      f"({m_dif['args']}): not a behavior difference that was observed")
+    elif m_dif and same_refusal(m_dif["old"].strip(), m_dif["new"].strip()):
+        inconclusive(f"both versions refuse the call CrossHair made ({m_dif['args']}) because its arguments do not fit the signature: "
+                     "not a behavior difference; CrossHair stops at the first difference, so no other one was searched for")
     elif m_dif and rel and equivalents(m_dif["old"].strip(), m_dif["new"].strip(), rel):
         # CrossHair stops at the first difference. If that one vanishes under π_S, it does not mean there is no other one,
         # and PASS would claim something nobody searched for.
@@ -688,7 +691,7 @@ def smaller(v):
 def diverges(kw):
     # Under the relaxations, a pair that is equivalent under them is not a divergence: the search goes on for another one.
     a, b = outcome(old, kw), outcome(new, kw)
-    return a != b and not (rel and equivalents(a, b, rel))
+    return a != b and not same_refusal(a, b) and not (rel and equivalents(a, b, rel))
 
 
 checks = 0
@@ -741,7 +744,7 @@ def shrink_counterexample(mod: str, name: str, found: dict, rel: dict, budget_s:
         return found
     if not isinstance(shrunk, dict) or set(shrunk) != {"args", "old", "new"} or not all(isinstance(v, str) for v in shrunk.values()):
         return found
-    if shrunk["old"] == shrunk["new"] or equivalents(shrunk["old"], shrunk["new"], rel):
+    if shrunk["old"] == shrunk["new"] or same_refusal(shrunk["old"], shrunk["new"]) or equivalents(shrunk["old"], shrunk["new"], rel):
         return found
     return shrunk
 
@@ -816,6 +819,15 @@ def _result(text: str):
     return None
 
 
+def same_refusal(old: str, new: str) -> bool:
+    """Both sides refuse the same call for the same reason: Python's TypeError for arguments that do not fit the signature
+    starts with the name of the function, so a function that now delegates to a renamed one differs in that name only."""
+    import re  # here: the shrink script copies this function without the module's imports
+    name = r"""^raises TypeError\((["'])[\w.<>]+\(\) (?=got |missing |takes )"""
+    a, b = re.sub(name, r"\1", old), re.sub(name, r"\1", new)
+    return a != old and b != new and a == b
+
+
 def equivalents(old: str, new: str, rel: dict) -> bool:
     a, b = _result(old), _result(new)
     if a is None or b is None or a[0] != b[0]:
@@ -827,7 +839,7 @@ def equivalents(old: str, new: str, rel: dict) -> bool:
 
 # The shrink script checks the relaxations with this file's own functions, copied from their source: one definition.
 SHRINK_SCRIPT = SHRINK_SCRIPT_BODY.replace("#EQUIVALENCE#", "\n\n".join(
-    inspect.getsource(f) for f in (_norm, _equal, _result, equivalents)))
+    inspect.getsource(f) for f in (_norm, _equal, _result, same_refusal, equivalents)))
 
 
 # ---------- operation: stub (NOP gate, protocol §5 Stage 4) ----------
